@@ -28,9 +28,14 @@ public class MainHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(LoadPackageParam lpparam) {
+        if ("android".equals(lpparam.packageName)) {
+            Rotation.hookSystem(lpparam.classLoader);
+            return;
+        }
         if (!SYSTEMUI.equals(lpparam.packageName)) return;
 
         SystemActions.hook(lpparam.classLoader);
+        Rotation.hookSystemUi(lpparam.classLoader);
 
         try {
             Class<?> statusBar = XposedHelpers.findClass(

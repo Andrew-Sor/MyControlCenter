@@ -44,6 +44,91 @@ final class Painter {
     private final Map<String, Fade> fades = new HashMap<>();
     private static final int FADE_MS = 300;
 
+    // ---- поворот: макет делится на два квадрата 4x4 (ряды 0-3 и всё ниже) ----
+
+    static final float HALF = 4 * STEP - 15; // сторона квадрата
+    static final float LAND_WIDTH = 852, LAND_HEIGHT = 393;
+
+    boolean landscape;
+    float viewW = WIDTH, viewH = HEIGHT; // размер экрана в пунктах
+    // где сейчас каждая половина: центр, поворот и масштаб (меняются во время анимации)
+    final float[] halfX = {homeX(0), homeX(1)};
+    final float[] halfY = {homeY(0), homeY(1)};
+    float angle;
+    float halfScale = 1;
+    float settled = 1; // 0..1: конец поворота
+
+    /** Центр половины в книжном макете. */
+    static float homeX(int half) {
+        return LEFT + HALF / 2;
+    }
+
+    static float homeY(int half) {
+        return TOP + half * 4 * STEP + HALF / 2;
+    }
+
+    /**
+     * Где половине место на экране. Они остаются там же физически, поэтому при повороте
+     * вправо верхняя оказывается справа.
+     */
+    static float restX(int half, int rotation) {
+        if (rotation % 2 == 0) return homeX(half);
+        boolean left = (half == 0) == (rotation == 1);
+        return LAND_WIDTH / 2 + (left ? -1 : 1) * (HALF + 15) / 2;
+    }
+
+    static float restY(int half, int rotation) {
+        return rotation % 2 == 0 ? homeY(half) : 208;
+    }
+
+    private void placeHalf(Canvas canvas, int half) {
+        canvas.translate(halfX[half], halfY[half]);
+        canvas.rotate(angle);
+        canvas.scale(halfScale, halfScale);
+        canvas.translate(-homeX(half), -homeY(half));
+    }
+
+    // развёрнутая плитка в альбомной ориентации целиком переезжает в центр экрана
+    private float panelScale = 1, panelX, panelY;
+
+    /** Переход от места своей половины (e = 0) к центру экрана (e = 1). */
+    private void placePanel(Canvas canvas, int half, float e, float top, float bottom) {
+        if (e <= 0) {
+            placeHalf(canvas, half);
+            return;
+        }
+        float fit = landscape ? Math.min(1, (viewH - 24) / (bottom - top)) : 1;
+        float toX = landscape ? viewW / 2 - fit * WIDTH / 2 : 0;
+        float toY = landscape ? viewH / 2 - fit * (top + bottom) / 2 : 0;
+        float t = clamp(e);
+        float scale = lerp(1, fit, t);
+        float x = lerp(halfX[half] - homeX(half), toX, t);
+        float y = lerp(halfY[half] - homeY(half), toY, t);
+        canvas.translate(x, y);
+        canvas.scale(scale, scale);
+        if (t == 1) { // чтобы нажатия попадали туда, где нарисовано
+            panelScale = scale;
+            panelX = x;
+            panelY = y;
+        }
+    }
+
+    /** Точка экрана в координатах книжного макета. panel: развёрнута плитка. */
+    float[] toLayout(float x, float y, boolean panel) {
+        if (!landscape) return new float[] {x, y};
+        if (panel) {
+            return new float[] {(x - panelX) / panelScale, (y - panelY) / panelScale};
+        }
+        for (int i = 0; i < 2; i++) {
+            float dx = x - halfX[i], dy = y - halfY[i];
+            if (Math.abs(dx) <= HALF / 2 + 7 && Math.abs(dy) <= HALF / 2 + 7) {
+                return new float[] {homeX(i) + dx, homeY(i) + dy};
+            }
+        }
+        // мимо половин: ниже строки статуса это пустое место
+        return new float[] {-1000, y > 60 ? 1000 : 0};
+    }
+
     long now;          // время кадра, задаёт ControlCenterView
     boolean animating; // цвет ещё меняется, нужен следующий кадр
 
@@ -126,12 +211,22 @@ final class Painter {
     private void drawStatus(Canvas canvas) {
         float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(unfolded() * 2));
         if (alpha <= 0) return;
-        float y = 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
-        begin(canvas, 0, y - 20, WIDTH, y + 20, alpha);
+        float y = landscape ? -10 + 41 * Math.min(open, 1)
+                : 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
+        // в альбомной края строки совпадают с краями половин
+        float edge = HALF + 15 / 2f;
+        float shiftLeft = landscape ? LAND_WIDTH / 2 - edge - LEFT : 0;
+        float shiftRight = landscape ? LAND_WIDTH / 2 + edge - LEFT - 317 : 0;
+        begin(canvas, 0, y - 20, viewW, y + 20, alpha * settled);
         // справа только батарея с процентами
+        canvas.save();
+        canvas.translate(shiftRight, 0);
         drawBattery(canvas, y);
         text(canvas, battery + "%", 322, y + 5, 14, WHITE, Paint.Align.RIGHT, true);
         float end = 322 - paint.measureText(battery + "%") - 8;
+        canvas.restore();
+        canvas.save();
+        canvas.translate(shiftLeft, 0);
 
         // всё остальное слева: сигнал (или самолётик), оператор, Wi-Fi, значки режимов
         float x = 42;
@@ -164,6 +259,7 @@ final class Painter {
             Icons.draw(canvas, icon, x + 10, y, 15, WHITE);
             x += 17;
         }
+        canvas.restore();
         canvas.restore();
     }
 
@@ -215,8 +311,8 @@ final class Painter {
     private void drawTiles(Canvas canvas) {
         // «+» и выключение
         float corner = content * (1 - clamp(unfolded() * 2));
-        if (corner > 0) {
-            begin(canvas, 0, 0, WIDTH, 70, corner);
+        if (corner > 0 && !landscape) {
+            begin(canvas, 0, 0, WIDTH, 70, corner * settled);
             Icons.draw(canvas, "plus", 45, 38, 22, WHITE);
             if (powerAlpha > 0) {
                 circle(canvas, 348, 38, 14 + 10 * powerSize, fade(0xB0000000, powerAlpha));
@@ -354,6 +450,7 @@ final class Painter {
         canvas.save();
         // при развороте VPN отступает к центру вместе с остальными плитками
         stepBack(canvas, other);
+        placePanel(canvas, 0, e, 132, ROW_TOP + NAMES.length * ROW_STEP - 12);
         // гаснет отдельно от движения: иначе прозрачность сдвигала бы плитку вверх
         appear(canvas, shown * (1 - clamp(e)) + clamp(e), 0);
         begin(canvas, 0, 0, WIDTH, HEIGHT, alpha);
@@ -408,6 +505,8 @@ final class Painter {
         float top = TOP + 2 * STEP;
         float split = clamp(e * 1.6f - 0.6f); // общий фон распадается на строки
 
+        canvas.save();
+        placePanel(canvas, 0, e, ROW_TOP - 46, ROW_TOP + count * ROW_STEP - 12);
         begin(canvas, 0, 0, WIDTH, HEIGHT, clamp(e * 4));
         rect.set(LEFT, lerp(top, ROW_TOP, e), lerp(LEFT + CELL, LEFT + 317, e),
                 lerp(top + CELL, ROW_TOP + count * ROW_STEP - 12, e));
@@ -447,6 +546,7 @@ final class Painter {
             }
         }
         canvas.restore();
+        canvas.restore();
     }
 
     // ---- окно записи экрана ----
@@ -479,6 +579,8 @@ final class Painter {
         float e = recExpand;
         if (e <= 0) return;
         float fromX = x(3), fromY = TOP + 5 * STEP;
+        canvas.save();
+        placePanel(canvas, 1, e, REC_TOP - 48, REC_CANCEL_AT.bottom);
         begin(canvas, 0, 0, WIDTH, HEIGHT, clamp(e * 4));
         rect.set(lerp(fromX, LEFT, e), lerp(fromY, REC_TOP, e),
                 lerp(fromX + CELL, LEFT + 317, e), lerp(fromY + CELL, REC_TOP + 7 * REC_ROW, e));
@@ -526,6 +628,7 @@ final class Painter {
             canvas.restore();
         }
         canvas.restore();
+        canvas.restore();
     }
 
     // ---- общие элементы ----
@@ -541,7 +644,7 @@ final class Painter {
 
     private void stepBack(Canvas canvas, float amount) {
         float back = 1 - 0.08f * clamp(amount);
-        canvas.scale(back, back, WIDTH / 2, HEIGHT / 2);
+        canvas.scale(back, back, viewW / 2, viewH / 2);
     }
 
     /** Подрастание и спуск при появлении, расхождение рядов при дотягивании. */
@@ -561,6 +664,7 @@ final class Painter {
         canvas.save();
         // при развороте подключений остальное отступает назад
         stepBack(canvas, unfolded());
+        placeHalf(canvas, row < 4 ? 0 : 1);
         appear(canvas, rowAlpha(row), row);
         begin(canvas, left, top, right, bottom, alpha);
         round(canvas, left, top, right, bottom, radius, color);

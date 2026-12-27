@@ -23,6 +23,9 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
     // на этой прошивке сильное размытие даёт полосы и ромбы, поэтому 20
     private static final int BLUR_RADIUS_DP = 20;
 
+    static final String TITLE = "MyControlCenter"; // по нему окно узнаётся в system_server
+    static boolean visible; // открыт и не закрывается
+
     private final ControlCenterView view;
     private boolean windowBlur;
     private int lastRadius = -1;
@@ -59,12 +62,16 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
                 WindowManager.LayoutParams.MATCH_PARENT);
 
         WindowManager.LayoutParams params = window.getAttributes();
+        params.setTitle(TITLE);
         params.setFitInsetsTypes(0); // под статус-бар и навигацию тоже
         params.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         window.setAttributes(params);
 
-        setOnDismissListener(d -> getContext().unregisterReceiver(receiver));
+        setOnDismissListener(d -> {
+            visible = false;
+            getContext().unregisterReceiver(receiver);
+        });
     }
 
     ControlCenterView view() {
@@ -81,6 +88,7 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
         filter.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
         getContext().registerReceiver(receiver, filter);
         super.show();
+        visible = true;
     }
 
     @Override
@@ -94,6 +102,7 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
         if (!isShowing()) return;
         // при закрытии сразу пропускаем касания в приложение под окном
         if (view.isClosing()) {
+            visible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         }
         float density = getContext().getResources().getDisplayMetrics().density;
@@ -125,6 +134,13 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
             XposedBridge.log(t);
             return false;
         }
+    }
+
+    /** После поворота поверхность могла смениться, размытие задаём заново. */
+    @Override
+    public void onResized() {
+        lastRadius = -1;
+        if (!view.isClosing()) onOpenChanged(view.openAmount());
     }
 
     /** То же меню, что и при удержании кнопки на корпусе. */

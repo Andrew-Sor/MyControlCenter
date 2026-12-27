@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -26,6 +27,7 @@ final class ControlCenterView extends View {
         void onOpenChanged(float open);
         void onClosed();
         void onPowerMenu();
+        void onResized();
     }
 
     private static final float SCRIM = 0.14f;          // затемнение фона
@@ -38,8 +40,27 @@ final class ControlCenterView extends View {
     private static final int STATUS_MS = 1000; // как часто обновлять строку статуса
     private static final String CALCULATOR = "com.sadellie.unitto";
     private static final int SCREENSHOT_DELAY_MS = 200; // чтобы окно и размытие успели уйти
+    private static final int ROTATE_MS = 450;
+    private static final int ROTATE_DELAY_MS = 80; // пока система покажет первый кадр
 
     private final Painter painter = new Painter();
+    private int rotation = -1; // поворот экрана, под который разложен макет
+    private ValueAnimator rotateAnimator;
+
+    // поворот в системе на 180 градусов не меняет размер окна, поэтому слушаем и экран
+    private final DisplayManager.DisplayListener rotationListener =
+            new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int id) { }
+
+                @Override
+                public void onDisplayRemoved(int id) { }
+
+                @Override
+                public void onDisplayChanged(int id) {
+                    syncRotation();
+                }
+            };
     private final Host host;
     private final float slop;
 
@@ -114,6 +135,8 @@ final class ControlCenterView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(updateStatus);
+        getContext().getSystemService(DisplayManager.class)
+                .registerDisplayListener(rotationListener, null);
         Torch.listener = () -> {
             painter.torch = Torch.on;
             invalidate();
@@ -129,8 +152,135 @@ final class ControlCenterView extends View {
         removeCallbacks(powerHeld);
         releaseSlider();
         Torch.listener = null;
+        getContext().getSystemService(DisplayManager.class)
+                .unregisterDisplayListener(rotationListener);
         getContext().unregisterReceiver(volumeReceiver);
         super.onDetachedFromWindow();
+    }
+
+    // ---- поворот ----
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        syncRotation();
+        post(host::onResized);
+    }
+
+    private static float scaleFor(float w, float h) {
+        return w > h
+                ? Math.min(w / Painter.LAND_WIDTH, h / Painter.LAND_HEIGHT)
+                : Math.min(w / Painter.WIDTH, h / Painter.HEIGHT);
+    }
+
+    /** Подстраивает макет под поворот экрана; если экран уже был другим, с анимацией. */
+    private void syncRotation() {
+        int w = getWidth(), h = getHeight();
+        if (w == 0 || getDisplay() == null) return;
+        int now = getDisplay().getRotation();
+        boolean wide = w > h;
+        if (wide != (now % 2 == 1)) {
+            if (rotation >= 0) return; // размер и поворот ещё не сошлись, ждём второго
+            now = wide ? 1 : 0;
+        }
+        if (now == rotation) {
+            layoutRotation(w, h);
+            return;
+        }
+        int turn = (now - rotation + 4) % 4;
+        boolean animate = rotation >= 0;
+
+        // где половины сейчас на физическом экране, в пикселях новой ориентации
+        float[] fromX = new float[2], fromY = new float[2];
+        float fromAngle = 0, fromScale = 1;
+        if (animate) {
+            boolean wasWide = rotation % 2 == 1;
+            int oldW = turn == 2 ? w : h, oldH = turn == 2 ? h : w;
+            float oldScale = scaleFor(oldW, oldH);
+            float left = (oldW - (wasWide ? Painter.LAND_WIDTH : Painter.WIDTH) * oldScale) / 2;
+            float top = wasWide ? (oldH - Painter.LAND_HEIGHT * oldScale) / 2 : 0;
+            for (int i = 0; i < 2; i++) {
+                float x = left + painter.halfX[i] * oldScale;
+                float y = top + painter.halfY[i] * oldScale;
+                fromX[i] = turn == 1 ? y : turn == 3 ? oldH - y : oldW - x;
+                fromY[i] = turn == 1 ? oldW - x : turn == 3 ? x : oldH - y;
+            }
+            fromAngle = painter.angle + (turn == 1 ? -90 : turn == 3 ? 90 : 180);
+            fromScale = painter.halfScale * oldScale;
+            stopGestures();
+        }
+        rotation = now;
+        cancel(rotateAnimator);
+        layoutRotation(w, h);
+        if (!animate) return;
+
+        float scale = scale();
+        for (int i = 0; i < 2; i++) {
+            fromX[i] = (fromX[i] - offset()) / scale;
+            fromY[i] = (fromY[i] - offsetY()) / scale;
+        }
+        float startAngle = fromAngle, startScale = fromScale / scale;
+        Setter setter = t -> {
+            for (int i = 0; i < 2; i++) {
+                painter.halfX[i] = mix(fromX[i], Painter.restX(i, rotation), t);
+                painter.halfY[i] = mix(fromY[i], Painter.restY(i, rotation), t);
+            }
+            painter.angle = startAngle * (1 - t);
+            painter.halfScale = mix(startScale, 1, t);
+            painter.settled = t;
+        };
+        setter.set(0);
+        rotateAnimator = ValueAnimator.ofFloat(0, 1);
+        rotateAnimator.setStartDelay(ROTATE_DELAY_MS);
+        rotateAnimator.setDuration(ROTATE_MS);
+        rotateAnimator.setInterpolator(new DecelerateInterpolator(2));
+        rotateAnimator.addUpdateListener(a -> {
+            setter.set((float) a.getAnimatedValue());
+            invalidate();
+        });
+        rotateAnimator.start();
+    }
+
+    private static float mix(float a, float b, float t) {
+        return a + (b - a) * t;
+    }
+
+    private void layoutRotation(int w, int h) {
+        painter.landscape = rotation % 2 == 1;
+        painter.viewW = w / scaleFor(w, h);
+        painter.viewH = h / scaleFor(w, h);
+        if (rotateAnimator == null || !rotateAnimator.isStarted()) {
+            for (int i = 0; i < 2; i++) {
+                painter.halfX[i] = Painter.restX(i, rotation);
+                painter.halfY[i] = Painter.restY(i, rotation);
+            }
+            painter.angle = 0;
+            painter.halfScale = 1;
+            painter.settled = 1;
+        }
+        invalidate();
+    }
+
+    /** При повороте начатые жесты и развёрнутые плитки сбрасываются. */
+    private void stopGestures() {
+        releasePower();
+        releaseSlider();
+        if (tracker != null) {
+            tracker.recycle();
+            tracker = null;
+        }
+        dragging = false;
+        if (closing) return;
+        cancel(expandAnimator);
+        expanded = false;
+        painter.expand = 0;
+        painter.vpnExpand = 0;
+        painter.recExpand = 0;
+        if (contentTarget == 1) open(); // поворот мог прервать жест на полпути
+    }
+
+    float openAmount() {
+        return painter.open;
     }
 
     boolean isClosing() {
@@ -148,7 +298,8 @@ final class ControlCenterView extends View {
         setOpen(Painter.clamp(distance / full));
         // окно может быть ещё не размечено, поэтому масштаб берём от ширины экрана
         float extra = Math.max(0, distance - full)
-                / (getResources().getDisplayMetrics().widthPixels / Painter.WIDTH);
+                / (Math.min(getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels) / Painter.WIDTH);
         painter.stretch = (float) (60 * (1 - Math.exp(-extra / 260)));
         showContent(painter.open >= CONTENT_AT);
     }
@@ -278,7 +429,8 @@ final class ControlCenterView extends View {
     }
 
     private boolean onPowerButton(MotionEvent event) {
-        return Painter.POWER.contains(toX(event.getX()), toY(event.getY()));
+        return !painter.landscape
+                && Painter.POWER.contains(toX(event.getX()), toY(event.getY()));
     }
 
     // ---- ползунки ----
@@ -319,7 +471,8 @@ final class ControlCenterView extends View {
                 downY = event.getRawY();
                 dragging = false;
                 if (!expanded && painter.content > 0.9f) {
-                    int slider = Painter.sliderAt(toX(event.getX()), toY(event.getY()));
+                    float[] at = layout(event.getX(), event.getY());
+                    int slider = Painter.sliderAt(at[0], at[1]);
                     if (slider >= 0) {
                         painter.dragged = slider;
                         sliderStart = painter.sliders[slider];
@@ -372,8 +525,9 @@ final class ControlCenterView extends View {
                 if (openMenu) {
                     host.onPowerMenu();
                 } else if (expanded) {
-                    float x = toX(event.getX());
-                    float y = toY(event.getY());
+                    float[] at = layout(event.getX(), event.getY());
+                    float x = at[0];
+                    float y = at[1];
                     int row = Painter.rowAt(x, y,
                             panel == VPN_LIST ? painter.vpnRows() : Painter.AIRPLANE + 1);
                     if (dragging) {
@@ -405,9 +559,10 @@ final class ControlCenterView extends View {
     }
 
     private void tap(float px, float py) {
-        float x = toX(px);
-        float y = toY(py);
-        if (painter.content <= 0.9f) return;
+        float[] at = layout(px, py);
+        float x = at[0];
+        float y = at[1];
+        if (painter.content <= 0.9f || painter.settled < 1) return;
         int icon = Painter.iconAt(x, y);
         if (icon >= 0) {
             toggle(icon);
@@ -505,17 +660,27 @@ final class ControlCenterView extends View {
     }
 
     private float toY(float py) {
-        return py / scale();
+        return (py - offsetY()) / scale();
+    }
+
+    // точка окна в координатах книжного макета, где бы ни лежала половина
+    private float[] layout(float px, float py) {
+        return painter.toLayout(toX(px), toY(py), expanded);
     }
 
     // ---- отрисовка ----
 
     private float scale() {
-        return Math.min(getWidth() / Painter.WIDTH, getHeight() / Painter.HEIGHT);
+        return scaleFor(getWidth(), getHeight());
     }
 
     private float offset() {
-        return (getWidth() - Painter.WIDTH * scale()) / 2;
+        float width = painter.landscape ? Painter.LAND_WIDTH : Painter.WIDTH;
+        return (getWidth() - width * scale()) / 2;
+    }
+
+    private float offsetY() {
+        return painter.landscape ? (getHeight() - Painter.LAND_HEIGHT * scale()) / 2 : 0;
     }
 
     @Override
@@ -523,7 +688,7 @@ final class ControlCenterView extends View {
         float dim = SCRIM * painter.open + EXPANDED_SCRIM * Painter.clamp(painter.unfolded());
         canvas.drawColor(Math.round(255 * dim) << 24);
         canvas.save();
-        canvas.translate(offset(), 0);
+        canvas.translate(offset(), offsetY());
         canvas.scale(scale(), scale());
         painter.now = SystemClock.uptimeMillis();
         painter.animating = false;
