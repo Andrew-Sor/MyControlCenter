@@ -26,7 +26,7 @@ final class ControlCenterView extends View {
     private static final int OPEN_MS = 300;
     private static final int CONTENT_MS = 320;
     private static final int EXPAND_MS = 450;
-    private static final int POWER_HOLD_MS = 600;
+    private static final int POWER_HOLD_MS = 500; // сколько держать, чтобы сработало
     private static final int STATUS_MS = 1000; // как часто обновлять строку статуса
 
     private final Painter painter = new Painter();
@@ -56,13 +56,11 @@ final class ControlCenterView extends View {
         }
     };
 
-    private final Runnable powerHeld = this::openPowerMenu;
+    private final Runnable powerHeld = this::armPower;
     private boolean powerPressed;
-    private boolean gestureDone;   // меню уже открыто, остаток жеста не нужен
-    private boolean waitingMenu;
+    private boolean powerArmed;    // удержали достаточно, меню откроется при отпускании
     private ValueAnimator powerSizeAnimator;
     private ValueAnimator powerAlphaAnimator;
-    private ValueAnimator hiddenAnimator;
 
     ControlCenterView(Context context, Host host) {
         super(context);
@@ -184,28 +182,22 @@ final class ControlCenterView extends View {
         removeCallbacks(powerHeld);
         if (!powerPressed) return;
         powerPressed = false;
+        powerArmed = false;
         powerSizeAnimator = run(powerSizeAnimator, painter.powerSize, 0, 200,
                 new DecelerateInterpolator(), value -> painter.powerSize = value);
         powerAlphaAnimator = run(powerAlphaAnimator, painter.powerAlpha, 0, 900,
                 new DecelerateInterpolator(), value -> painter.powerAlpha = value);
     }
 
-    private void openPowerMenu() {
+    /** Вибрация подсказывает, что палец можно поднимать. */
+    private void armPower() {
+        powerArmed = true;
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        gestureDone = true;
-        waitingMenu = true;
-        releasePower();
-        host.onPowerMenu();
     }
 
-    /** Меню питания забирает фокус: пока оно открыто, прячем плитки под ним. */
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (!waitingMenu) return;
-        hiddenAnimator = run(hiddenAnimator, painter.hidden, hasFocus ? 0 : 1, 220,
-                new DecelerateInterpolator(), value -> painter.hidden = value);
-        if (hasFocus) waitingMenu = false;
+    private boolean onPowerButton(MotionEvent event) {
+        return Painter.POWER.contains(
+                (event.getX() - offset()) / scale(), event.getY() / scale());
     }
 
     // ---- жесты внутри центра управления ----
@@ -220,19 +212,21 @@ final class ControlCenterView extends View {
                 dragging = false;
                 tracker = VelocityTracker.obtain();
                 tracker.addMovement(event);
-                gestureDone = false;
-                if (!expanded && painter.content > 0.9f && Painter.POWER.contains(
-                        (event.getX() - offset()) / scale(), event.getY() / scale())) {
+                if (!expanded && painter.content > 0.9f && onPowerButton(event)) {
                     pressPower();
                 }
                 break;
             case MotionEvent.ACTION_MOVE: {
-                if (tracker == null || gestureDone) break;
+                if (tracker == null) break;
                 tracker.addMovement(event);
                 float dy = event.getRawY() - downY;
+                // сдвинул палец — кнопка отменяется и уже не сработает
+                if (powerPressed && (Math.hypot(event.getRawX() - downX, dy) > slop
+                        || !onPowerButton(event))) {
+                    releasePower();
+                }
                 if (!dragging && Math.abs(dy) > slop) {
                     dragging = true;
-                    releasePower(); // это свайп, а не удержание
                 }
                 if (dragging && !expanded) {
                     cancel(openAnimator);
@@ -254,9 +248,14 @@ final class ControlCenterView extends View {
                 tracker.recycle();
                 tracker = null;
                 float fling = 250 * getResources().getDisplayMetrics().density;
+                // меню открывается только если палец поднят на кнопке после удержания
+                boolean openMenu = powerArmed
+                        && event.getActionMasked() == MotionEvent.ACTION_UP
+                        && onPowerButton(event);
                 releasePower();
-                if (gestureDone) break;
-                if (expanded) {
+                if (openMenu) {
+                    host.onPowerMenu();
+                } else if (expanded) {
                     if (dragging ? velocity < -fling : !onRow(downX, downY)) setExpanded(false);
                 } else if (dragging) {
                     if (velocity < -fling || painter.open < 0.7f) close();

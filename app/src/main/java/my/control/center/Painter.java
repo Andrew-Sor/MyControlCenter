@@ -41,7 +41,6 @@ final class Painter {
     float expand;  // 0..1: разворот плитки подключений
     float stretch; // дотягивание за крайнее положение
 
-    float hidden;     // 0..1: всё прячется, пока открыто меню питания
     float powerSize;  // 0..1: круг под кнопкой питания растёт при нажатии
     float powerAlpha;
 
@@ -57,16 +56,16 @@ final class Painter {
     boolean airplane;
     boolean location;
     boolean vpn;
+    boolean bluetooth;
+    boolean hotspot;
+    boolean dnd;
     boolean silent;
     boolean alarm;
 
     void draw(Canvas canvas) {
-        if (hidden >= 1) return;
-        begin(canvas, 0, 0, WIDTH, HEIGHT + 100, 1 - hidden);
         drawStatus(canvas);
         if (content > 0) drawTiles(canvas);
         drawConnectivity(canvas);
-        canvas.restore();
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
@@ -75,20 +74,20 @@ final class Painter {
         if (alpha <= 0) return;
         float y = 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
         begin(canvas, 0, y - 20, WIDTH, y + 20, alpha);
-        // справа налево: батарея, проценты, значки режимов
+        // справа только батарея с процентами
         drawBattery(canvas, y);
         text(canvas, battery + "%", 322, y + 5, 14, WHITE, Paint.Align.RIGHT, true);
-        float right = 322 - paint.measureText(battery + "%") - 13;
-        String[] icons = {alarm ? "alarm" : null, silent ? "silent" : null,
-                vpn ? "key" : null, location ? "location" : null};
-        for (String icon : icons) {
-            if (icon == null) continue;
-            Icons.draw(canvas, icon, right, y, 15, WHITE);
-            right -= 18;
-        }
+        float end = 322 - paint.measureText(battery + "%") - 8;
 
-        // слева направо: сигнал (или самолётик), оператор, Wi-Fi
+        // всё остальное слева: сигнал (или самолётик), оператор, Wi-Fi, значки режимов
         float x = 42;
+        String[] modes = {vpn ? "key" : null, location ? "location" : null,
+                bluetooth ? "bt" : null, hotspot ? "link" : null, dnd ? "moon" : null,
+                silent ? "silent" : null, alarm ? "alarm" : null};
+        float taken = wifi < 0 ? 0 : 24;
+        for (String icon : modes) {
+            if (icon != null) taken += 17;
+        }
         if (airplane) {
             Icons.draw(canvas, "plane", x + 9, y, 18, WHITE);
             x += 23;
@@ -97,11 +96,20 @@ final class Painter {
                 drawSignal(canvas, x, y, level);
                 x += 22;
             }
-            String name = fit(carrier, right - x - (wifi < 0 ? 0 : 24));
+            // название оператора занимает только то место, что осталось от значков
+            String name = fit(carrier, end - x - taken - 5);
             text(canvas, name, x, y + 5, 14, WHITE, Paint.Align.LEFT, true);
             if (!name.isEmpty()) x += paint.measureText(name) + 5;
         }
-        if (wifi >= 0) drawWifi(canvas, x + 12, y);
+        if (wifi >= 0) {
+            drawWifi(canvas, x + 12, y);
+            x += 24;
+        }
+        for (String icon : modes) {
+            if (icon == null) continue;
+            Icons.draw(canvas, icon, x + 10, y, 15, WHITE);
+            x += 17;
+        }
         canvas.restore();
     }
 

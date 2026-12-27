@@ -1,6 +1,9 @@
 package my.control.center;
 
 import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -20,6 +23,7 @@ import android.telephony.TelephonyManager;
 import java.util.List;
 
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 
 /** Читает состояние системы для строки статуса. Права даёт процесс SystemUI. */
 final class StatusReader {
@@ -39,9 +43,24 @@ final class StatusReader {
                 Settings.Global.AIRPLANE_MODE_ON, 0) != 0);
         safely(() -> out.location =
                 context.getSystemService(LocationManager.class).isLocationEnabled());
+        safely(() -> {
+            BluetoothAdapter adapter =
+                    context.getSystemService(BluetoothManager.class).getAdapter();
+            out.bluetooth = adapter != null && adapter.isEnabled();
+        });
+        safely(() -> out.hotspot = (boolean) XposedHelpers.callMethod(
+                context.getSystemService(WifiManager.class), "isWifiApEnabled"));
+        safely(() -> {
+            int filter = context.getSystemService(NotificationManager.class)
+                    .getCurrentInterruptionFilter();
+            out.dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
+                    && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
+        });
+        // «внутренний» режим звонка не меняется от «Не беспокоить», в отличие от обычного;
         // вибрация тоже считается беззвучным режимом
-        safely(() -> out.silent = context.getSystemService(AudioManager.class)
-                .getRingerMode() != AudioManager.RINGER_MODE_NORMAL);
+        safely(() -> out.silent = (int) XposedHelpers.callMethod(
+                context.getSystemService(AudioManager.class), "getRingerModeInternal")
+                != AudioManager.RINGER_MODE_NORMAL);
         safely(() -> out.alarm =
                 context.getSystemService(AlarmManager.class).getNextAlarmClock() != null);
     }
