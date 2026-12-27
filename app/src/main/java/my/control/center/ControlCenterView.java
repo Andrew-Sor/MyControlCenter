@@ -2,8 +2,12 @@ package my.control.center;
 
 import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Canvas;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -48,6 +52,16 @@ final class ControlCenterView extends View {
 
     private final StatusReader status;
     private final Toggles toggles;
+    private final Sliders sliders;
+    private float sliderStart;
+
+    // кнопки громкости на корпусе двигают ползунок сразу, не дожидаясь опроса
+    private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refresh();
+        }
+    };
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
@@ -68,12 +82,14 @@ final class ControlCenterView extends View {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         status = new StatusReader(context);
         toggles = new Toggles(context);
+        sliders = new Sliders(context);
         refresh();
     }
 
     private void refresh() {
         status.read(painter);
         toggles.apply(painter); // только что нажатое не должно мигать обратно
+        sliders.read(painter);
         invalidate();
     }
 
@@ -81,12 +97,17 @@ final class ControlCenterView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(updateStatus);
+        getContext().registerReceiver(volumeReceiver,
+                new IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                Context.RECEIVER_EXPORTED);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
+        releaseSlider();
+        getContext().unregisterReceiver(volumeReceiver);
         super.onDetachedFromWindow();
     }
 
@@ -206,16 +227,51 @@ final class ControlCenterView extends View {
         return Painter.POWER.contains(toX(event.getX()), toY(event.getY()));
     }
 
+    // ---- ползунки ----
+
+    /** Пока палец на ползунке, жест целиком принадлежит ему. */
+    private void dragSlider(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_MOVE) {
+            // как на iPhone: значение меняется на пройденный путь, а не прыгает под палец
+            float path = (event.getRawY() - downY) / (Painter.SLIDER_HEIGHT * scale());
+            float value = Painter.clamp(sliderStart - path);
+            painter.sliders[painter.dragged] = value;
+            sliders.set(painter.dragged, value, false);
+            invalidate();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            releaseSlider();
+        }
+    }
+
+    private void releaseSlider() {
+        if (painter.dragged < 0) return;
+        sliders.set(painter.dragged, painter.sliders[painter.dragged], true);
+        painter.dragged = -1;
+    }
+
     // ---- жесты внутри центра управления ----
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (closing) return true;
+        if (painter.dragged >= 0) {
+            dragSlider(event);
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downX = event.getRawX();
                 downY = event.getRawY();
                 dragging = false;
+                if (!expanded && painter.content > 0.9f) {
+                    int slider = Painter.sliderAt(toX(event.getX()), toY(event.getY()));
+                    if (slider >= 0) {
+                        painter.dragged = slider;
+                        sliderStart = painter.sliders[slider];
+                        break;
+                    }
+                }
                 tracker = VelocityTracker.obtain();
                 tracker.addMovement(event);
                 if (!expanded && painter.content > 0.9f && onPowerButton(event)) {
@@ -328,8 +384,11 @@ final class ControlCenterView extends View {
         canvas.save();
         canvas.translate(offset(), 0);
         canvas.scale(scale(), scale());
+        painter.now = SystemClock.uptimeMillis();
+        painter.animating = false;
         painter.draw(canvas);
         canvas.restore();
+        if (painter.animating) postInvalidateOnAnimation();
     }
 
     // ---- служебное ----

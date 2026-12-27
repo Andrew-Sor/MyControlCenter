@@ -5,6 +5,9 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Рисует центр управления. Все координаты в «пунктах» макета 393x852 (как на iPhone),
  * масштаб под экран задаёт ControlCenterView.
@@ -35,6 +38,17 @@ final class Painter {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final RectF layer = new RectF();
+    private final Map<String, Fade> fades = new HashMap<>();
+    private static final int FADE_MS = 300;
+
+    long now;          // время кадра, задаёт ControlCenterView
+    boolean animating; // цвет ещё меняется, нужен следующий кадр
+
+    // ползунки
+    static final int BRIGHTNESS = 0, VOLUME = 1;
+    static final float SLIDER_HEIGHT = 2 * STEP - 15;
+    final float[] sliders = {0.5f, 0.5f};
+    int dragged = -1; // какой ползунок сейчас тянут
 
     // состояние кадра
     float open;    // 0..1: насколько вытянута шторка
@@ -203,8 +217,8 @@ final class Painter {
         capsule(canvas, 0, 4, "eq", "Shazam", null);
 
         // под плеером
-        slider(canvas, 2, "sun", 0.40f, 0xFFFFC400);
-        slider(canvas, 3, "volume", 0.43f, BLUE);
+        slider(canvas, BRIGHTNESS);
+        slider(canvas, VOLUME);
         button(canvas, 2, 4, "torch", TILE, WHITE);
         button(canvas, 3, 4, ringer == 0 ? "silent" : ringer == 1 ? "vibration" : "bell",
                 ringer == 2 ? TILE : LIGHT, ringer == 2 ? WHITE : RED);
@@ -309,7 +323,8 @@ final class Painter {
             float[] small = SMALL[i];
             float cx = lerp(LEFT + small[0], LEFT + 36, e);
             float cy = lerp(TOP + small[1], rowTop + 34, e);
-            circle(canvas, cx, cy, lerp(small[2], 22, e), isOn(i) ? COLORS[i] : OFF);
+            circle(canvas, cx, cy, lerp(small[2], 22, e),
+                    color("c" + i, isOn(i) ? COLORS[i] : OFF));
             Icons.draw(canvas, ICONS[i], cx, cy, lerp(small[3], 24, e), WHITE);
 
             float label = clamp(e * 2.5f - 1.3f);
@@ -365,6 +380,9 @@ final class Painter {
     }
 
     private void button(Canvas canvas, int column, int row, String icon, int back, int front) {
+        String key = column + ":" + row;
+        back = color("back" + key, back);
+        front = color("front" + key, front);
         if (!tile(canvas, column, row, 1, 1, CELL / 2, back)) return;
         Icons.draw(canvas, icon, x(column) + CELL / 2, TOP + row * STEP + CELL / 2, 30, front);
         end(canvas);
@@ -385,16 +403,135 @@ final class Painter {
         end(canvas);
     }
 
-    private void slider(Canvas canvas, int column, String icon, float value, int iconColor) {
-        if (!tile(canvas, column, 2, 1, 2, 24, TILE)) return;
-        float left = x(column), top = TOP + 2 * STEP, height = 2 * STEP - 15;
+    /** Ползунок под пальцем или -1. */
+    static int sliderAt(float x, float y) {
+        float top = TOP + 2 * STEP;
+        if (y < top || y > top + SLIDER_HEIGHT) return -1;
+        for (int i = 0; i < 2; i++) {
+            float left = x(2 + i);
+            if (x >= left && x <= left + CELL) return i;
+        }
+        return -1;
+    }
+
+    private void slider(Canvas canvas, int which) {
+        // под пальцем значение идёт сразу, изменения извне (кнопки, автояркость) плавно
+        float value = fade("slider" + which, sliders[which], dragged == which ? 0 : 200);
+        if (!tile(canvas, 2 + which, 2, 1, 2, 24, TILE)) return;
+        float left = x(2 + which), top = TOP + 2 * STEP, height = SLIDER_HEIGHT;
         // заливка обрезана по скруглению самого ползунка
         canvas.save();
         canvas.clipRect(left, top + height * (1 - value), left + CELL, top + height);
         round(canvas, left, top, left + CELL, top + height, 24, LIGHT);
         canvas.restore();
-        Icons.draw(canvas, icon, left + CELL / 2, top + height - 34, 27, iconColor);
+        float cx = left + CELL / 2, cy = top + height - 34;
+        if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value);
+        else drawSpeaker(canvas, cx, cy, value);
         end(canvas);
+    }
+
+    /** Солнце растёт вместе с яркостью: и диск, и лучи. */
+    private void drawSun(Canvas canvas, float cx, float cy, float value) {
+        paint.setColor(0xFFFFC400);
+        canvas.drawCircle(cx, cy, 4 + 2.5f * value, paint);
+        float from = 8 + 2 * value;
+        float to = from + 0.5f + 3.5f * value;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.4f);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < 8; i++) {
+            float cos = (float) Math.cos(Math.PI / 4 * i);
+            float sin = (float) Math.sin(Math.PI / 4 * i);
+            canvas.drawLine(cx + from * cos, cy + from * sin, cx + to * cos, cy + to * sin,
+                    paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /** Динамик: перечёркнутый на нуле, дальше до трёх волн по мере громкости. */
+    private void drawSpeaker(Canvas canvas, float cx, float cy, float value) {
+        if (value <= 0.001f) {
+            Icons.draw(canvas, "mute", cx, cy, 28, BLUE);
+            return;
+        }
+        Icons.draw(canvas, "speaker", cx - 6, cy, 28, BLUE);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.3f);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < 3; i++) {
+            float wave = i == 0 ? 1 : clamp(value * 3 - i);
+            if (wave <= 0) continue;
+            float r = 5 + 4.5f * i;
+            rect.set(cx - 4 - r, cy - r, cx - 4 + r, cy + r);
+            paint.setColor(fade(BLUE, wave));
+            canvas.drawArc(rect, -42, 84, false, paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    // ---- плавные переходы ----
+
+    private static final class Fade {
+        float from;
+        float to;
+        int fromColor;
+        int toColor;
+        long start;
+    }
+
+    /** Цвет плавно перетекает к новому за FADE_MS. */
+    private int color(String key, int target) {
+        Fade f = fades.get(key);
+        if (f == null) {
+            f = new Fade();
+            f.fromColor = f.toColor = target;
+            fades.put(key, f);
+        }
+        float t = progress(f.start, FADE_MS);
+        if (target != f.toColor) {
+            f.fromColor = mix(f.fromColor, f.toColor, t);
+            f.toColor = target;
+            f.start = now;
+            t = 0;
+        }
+        if (t < 1) animating = animating || f.fromColor != f.toColor;
+        return mix(f.fromColor, f.toColor, t);
+    }
+
+    /** То же для числа; при duration = 0 значение берётся сразу. */
+    private float fade(String key, float target, int duration) {
+        Fade f = fades.get(key);
+        if (f == null || duration == 0) {
+            if (f == null) fades.put(key, f = new Fade());
+            f.from = f.to = target;
+            return target;
+        }
+        float t = progress(f.start, duration);
+        if (target != f.to) {
+            f.from = lerp(f.from, f.to, t);
+            f.to = target;
+            f.start = now;
+            t = 0;
+        }
+        if (t < 1 && f.from != f.to) animating = true;
+        return lerp(f.from, f.to, t);
+    }
+
+    private float progress(long start, int duration) {
+        float t = clamp((now - start) / (float) duration);
+        return t * t * (3 - 2 * t);
+    }
+
+    private static int mix(int from, int to, float t) {
+        int result = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            int a = (from >>> shift) & 0xFF;
+            int b = (to >>> shift) & 0xFF;
+            result |= Math.round(a + (b - a) * t) << shift;
+        }
+        return result;
     }
 
     // ---- примитивы ----
