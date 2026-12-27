@@ -102,6 +102,7 @@ final class ControlCenterView extends View {
     private void refresh() {
         status.read(painter);
         painter.torch = Torch.on;
+        painter.recording = SystemActions.isRecording();
         toggles.apply(painter); // только что нажатое не должно мигать обратно
         sliders.read(painter);
         invalidate();
@@ -414,6 +415,13 @@ final class ControlCenterView extends View {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             afterClose = toggles::screenshot;
             close();
+        } else if (Painter.onButton(x, y, 3, 5)) {
+            record();
+        } else if (Painter.onCapsule(x, y, 0, 4)) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            Context context = getContext();
+            afterClose = () -> SystemActions.shazam(context);
+            close();
         } else if (Painter.onButton(x, y, 3, 4)) {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             toggles.nextRinger(painter);
@@ -421,6 +429,20 @@ final class ControlCenterView extends View {
         } else if (y > 640) {
             close(); // нажатие по пустому месту внизу
         }
+    }
+
+    /** Идущую запись останавливает, иначе открывает системное окно записи. */
+    private void record() {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if (SystemActions.isRecording()) {
+            SystemActions.stopRecording();
+            painter.recording = false;
+            invalidate();
+            return;
+        }
+        Context context = getContext();
+        afterClose = () -> SystemActions.recordDialog(context);
+        close();
     }
 
     private void openCalculator() {

@@ -93,6 +93,7 @@ final class Painter {
     boolean hotspot;
     boolean dnd;
     boolean torch;
+    boolean recording; // запись экрана
     boolean saver;    // энергосбережение
     boolean silent;
     boolean alarm;
@@ -244,7 +245,7 @@ final class Painter {
         button(canvas, 0, 5, "calc", TILE, WHITE);
         button(canvas, 1, 5, "saver", saver ? LIGHT : TILE, saver ? 0xFFFFA000 : WHITE);
         button(canvas, 2, 5, "screenshot", TILE, WHITE);
-        button(canvas, 3, 5, "record", TILE, WHITE);
+        button(canvas, 3, 5, "record", recording ? LIGHT : TILE, recording ? RED : WHITE);
     }
 
     // ---- плитка подключений ----
@@ -305,6 +306,12 @@ final class Painter {
     static boolean onButton(float x, float y, int column, int row) {
         return Math.hypot(x - x(column) - CELL / 2, y - TOP - row * STEP - CELL / 2)
                 <= CELL / 2;
+    }
+
+    /** Широкая плитка на две колонки. */
+    static boolean onCapsule(float x, float y, int column, int row) {
+        float inX = x - x(column), inY = y - TOP - row * STEP;
+        return inX >= 0 && inX <= STEP + CELL && inY >= 0 && inY <= CELL;
     }
 
     /** Строка развёрнутой плитки под пальцем или -1. */

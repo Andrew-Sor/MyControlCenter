@@ -30,6 +30,8 @@ public class MainHook implements IXposedHookLoadPackage {
     public void handleLoadPackage(LoadPackageParam lpparam) {
         if (!SYSTEMUI.equals(lpparam.packageName)) return;
 
+        SystemActions.hook(lpparam.classLoader);
+
         try {
             Class<?> statusBar = XposedHelpers.findClass(
                     "com.android.systemui.statusbar.phone.PhoneStatusBarView",
