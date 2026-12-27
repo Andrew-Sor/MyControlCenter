@@ -485,8 +485,14 @@ final class Painter {
         paint.setColor(TILE);
         canvas.drawRoundRect(rect, lerp(34, 30, e), lerp(34, 30, e), paint);
 
-        float shown = clamp(e * 2.5f - 1.3f);
+        float shown = clamp(e * 1.8f - 0.2f);
         if (shown > 0) {
+            // всё содержимое, включая заголовок и кнопки, растёт из плитки вместе с фоном
+            float grow = rect.width() / 317;
+            canvas.save();
+            canvas.translate(rect.centerX(), rect.centerY());
+            canvas.scale(grow, grow);
+            canvas.translate(-(LEFT + 317 / 2f), -(REC_TOP + 7 * REC_ROW / 2));
             text(canvas, "Запись экрана", WIDTH / 2, REC_TOP - 26, 20, fade(WHITE, shown),
                     Paint.Align.CENTER, true);
             for (int i = 0; i < 7; i++) {
@@ -517,6 +523,7 @@ final class Painter {
                     REC_CANCEL_AT.bottom, 28, fade(TILE, shown));
             text(canvas, "Отмена", WIDTH / 2, REC_CANCEL_AT.top + 34, 17, fade(WHITE, shown),
                     Paint.Align.CENTER, false);
+            canvas.restore();
         }
         canvas.restore();
     }
