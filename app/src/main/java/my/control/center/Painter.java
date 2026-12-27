@@ -59,6 +59,17 @@ final class Painter {
     float expand;  // 0..1: разворот плитки подключений
     float vpnExpand; // 0..1: разворот плитки VPN
     float stretch; // дотягивание за крайнее положение
+    float recExpand; // 0..1: разворот окна записи экрана
+
+    // настройки записи, в порядке строк окна
+    static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
+            REC_SKIP = 5, REC_HEVC = 6;
+    static final int REC_START = 100, REC_CANCEL = 101; // кнопки окна
+    final boolean[] recOptions = new boolean[7];
+    int recSource; // 0 — устройство, 1 — микрофон, 2 — оба
+    private static final float REC_TOP = 172, REC_ROW = 58;
+    private static final RectF REC_START_AT = new RectF(LEFT, 598, LEFT + 317, 654);
+    private static final RectF REC_CANCEL_AT = new RectF(LEFT, 668, LEFT + 317, 724);
 
     String[] vpnNames = {};
     Drawable[] vpnIcons = {};
@@ -103,11 +114,12 @@ final class Painter {
         if (content > 0) drawTiles(canvas);
         drawConnectivity(canvas);
         drawVpnPanel(canvas);
+        drawRecordPanel(canvas);
     }
 
     /** Насколько развёрнута любая из плиток: остальное в это время прячется. */
     float unfolded() {
-        return Math.max(expand, vpnExpand);
+        return Math.max(Math.max(expand, vpnExpand), recExpand);
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
@@ -335,12 +347,13 @@ final class Painter {
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
         float shown = rowAlpha(0);
-        float alpha = shown * (1 - clamp(vpnExpand * 1.6f));
+        float other = Math.max(vpnExpand, recExpand); // открыта другая плитка
+        float alpha = shown * (1 - clamp(other * 1.6f));
         if (alpha <= 0) return;
 
         canvas.save();
         // при развороте VPN отступает к центру вместе с остальными плитками
-        stepBack(canvas, vpnExpand);
+        stepBack(canvas, other);
         // гаснет отдельно от движения: иначе прозрачность сдвигала бы плитку вверх
         appear(canvas, shown * (1 - clamp(e)) + clamp(e), 0);
         begin(canvas, 0, 0, WIDTH, HEIGHT, alpha);
@@ -432,6 +445,78 @@ final class Painter {
                 text(canvas, fit(name, 240, 15), cx + 34, cy + 5, 15, fade(WHITE, label),
                         Paint.Align.LEFT, true);
             }
+        }
+        canvas.restore();
+    }
+
+    // ---- окно записи экрана ----
+
+    private static final String[] REC_NAMES = {"Звук", "Показывать касания",
+            "Кнопка остановки", "Низкое качество", "Увеличенный лимит", "Без отсчёта",
+            "Кодек HEVC"};
+    private static final String[] REC_HINTS = {null, null, "Можно передвинуть",
+            "Файл меньше", "Запись до 15 ГБ", "Не ждать 3 секунды", "Сжимает эффективнее"};
+    private static final String[] REC_ICONS = {"mic", "touch", "dot", "sd", "storage",
+            "timer", "hevc"};
+    private static final String[] SOURCES = {"Звук устройства", "Микрофон",
+            "Устройство и микрофон"};
+
+    /** Строка окна записи, REC_START, REC_CANCEL или -1. */
+    static int recAt(float x, float y) {
+        if (REC_START_AT.contains(x, y)) return REC_START;
+        if (REC_CANCEL_AT.contains(x, y)) return REC_CANCEL;
+        if (x < LEFT || x > LEFT + 317 || y < REC_TOP || y >= REC_TOP + 7 * REC_ROW) return -1;
+        return (int) ((y - REC_TOP) / REC_ROW);
+    }
+
+    /** Переключатель справа в строке; левее него строка звука меняет источник. */
+    static boolean onRecSwitch(float x) {
+        return x > LEFT + 317 - 80;
+    }
+
+    /** Окно вырастает из кнопки записи. */
+    private void drawRecordPanel(Canvas canvas) {
+        float e = recExpand;
+        if (e <= 0) return;
+        float fromX = x(3), fromY = TOP + 5 * STEP;
+        begin(canvas, 0, 0, WIDTH, HEIGHT, clamp(e * 4));
+        rect.set(lerp(fromX, LEFT, e), lerp(fromY, REC_TOP, e),
+                lerp(fromX + CELL, LEFT + 317, e), lerp(fromY + CELL, REC_TOP + 7 * REC_ROW, e));
+        paint.setColor(TILE);
+        canvas.drawRoundRect(rect, lerp(34, 30, e), lerp(34, 30, e), paint);
+
+        float shown = clamp(e * 2.5f - 1.3f);
+        if (shown > 0) {
+            text(canvas, "Запись экрана", WIDTH / 2, REC_TOP - 26, 20, fade(WHITE, shown),
+                    Paint.Align.CENTER, true);
+            for (int i = 0; i < 7; i++) {
+                float y = REC_TOP + i * REC_ROW + REC_ROW / 2;
+                boolean on = recOptions[i];
+                circle(canvas, LEFT + 32, y, 18,
+                        fade(color("ro" + i, on ? BLUE : OFF), shown));
+                Icons.draw(canvas, REC_ICONS[i], LEFT + 32, y, 21, fade(WHITE, shown));
+                String hint = i == REC_AUDIO ? SOURCES[recSource] + "  ›" : REC_HINTS[i];
+                text(canvas, REC_NAMES[i], LEFT + 60, y + (hint == null ? 5 : -2), 15,
+                        fade(WHITE, shown), Paint.Align.LEFT, true);
+                if (hint != null) {
+                    text(canvas, hint, LEFT + 60, y + 15, 12, fade(GREY, shown),
+                            Paint.Align.LEFT, false);
+                }
+                // переключатель
+                float left = LEFT + 317 - 65;
+                round(canvas, left, y - 15, left + 51, y + 16, 15.5f,
+                        fade(color("rs" + i, on ? GREEN : OFF), shown));
+                float knob = fade("rk" + i, on ? 1 : 0, 200);
+                circle(canvas, left + 15.5f + 20 * knob, y + 0.5f, 13.5f, fade(WHITE, shown));
+            }
+            round(canvas, REC_START_AT.left, REC_START_AT.top, REC_START_AT.right,
+                    REC_START_AT.bottom, 28, fade(RED, shown));
+            text(canvas, "Начать запись", WIDTH / 2, REC_START_AT.top + 34, 17,
+                    fade(WHITE, shown), Paint.Align.CENTER, true);
+            round(canvas, REC_CANCEL_AT.left, REC_CANCEL_AT.top, REC_CANCEL_AT.right,
+                    REC_CANCEL_AT.bottom, 28, fade(TILE, shown));
+            text(canvas, "Отмена", WIDTH / 2, REC_CANCEL_AT.top + 34, 17, fade(WHITE, shown),
+                    Paint.Align.CENTER, false);
         }
         canvas.restore();
     }

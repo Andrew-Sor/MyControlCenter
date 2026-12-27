@@ -1,6 +1,7 @@
 package my.control.center;
 
 import android.app.Dialog;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -117,6 +118,17 @@ final class SystemActions {
             XposedHelpers.callMethod(recording, starting ? "cancelCountdown" : "stopRecording");
         } catch (Throwable t) {
             log("stop recording failed", t);
+        }
+    }
+
+    /** Если запустить отсчёт не вышло, показываем системное окно. */
+    static void startCountdown(Context context, long delay, PendingIntent start,
+            PendingIntent stop) {
+        try {
+            XposedHelpers.callMethod(recording, "startCountdown", delay, 1000L, start, stop);
+        } catch (Throwable t) {
+            log("start recording failed", t);
+            recordDialog(context);
         }
     }
 
