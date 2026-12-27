@@ -12,6 +12,7 @@ import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.provider.Settings;
@@ -37,6 +38,13 @@ final class StatusReader {
     void read(Painter out) {
         // каждый блок отдельно: сбой одного значка не должен ломать остальные
         safely(() -> readSims(out));
+        safely(() -> {
+            TelephonyManager phone = context.getSystemService(TelephonyManager.class);
+            out.dataOn = phone.createForSubscriptionId(
+                    SubscriptionManager.getDefaultDataSubscriptionId()).isDataEnabled();
+        });
+        safely(() -> out.wifiOn =
+                context.getSystemService(WifiManager.class).isWifiEnabled());
         safely(() -> readNetworks(out));
         safely(() -> readBattery(out));
         safely(() -> out.airplane = Settings.Global.getInt(context.getContentResolver(),
@@ -58,9 +66,11 @@ final class StatusReader {
         });
         // «внутренний» режим звонка не меняется от «Не беспокоить», в отличие от обычного;
         // вибрация тоже считается беззвучным режимом
-        safely(() -> out.silent = (int) XposedHelpers.callMethod(
-                context.getSystemService(AudioManager.class), "getRingerModeInternal")
-                != AudioManager.RINGER_MODE_NORMAL);
+        safely(() -> {
+            out.ringer = (int) XposedHelpers.callMethod(
+                    context.getSystemService(AudioManager.class), "getRingerModeInternal");
+            out.silent = out.ringer != AudioManager.RINGER_MODE_NORMAL;
+        });
         safely(() -> out.alarm =
                 context.getSystemService(AlarmManager.class).getNextAlarmClock() != null);
     }
@@ -103,10 +113,14 @@ final class StatusReader {
         out.vpn = vpn;
         if (!wifi) {
             out.wifi = -1;
+            out.wifiName = "";
             return;
         }
         WifiManager wifiManager = context.getSystemService(WifiManager.class);
-        int level = wifiManager.calculateSignalLevel(wifiManager.getConnectionInfo().getRssi());
+        WifiInfo info = wifiManager.getConnectionInfo();
+        String name = info.getSSID().replace("\"", "");
+        out.wifiName = name.startsWith("<") ? "" : name; // <unknown ssid>
+        int level = wifiManager.calculateSignalLevel(info.getRssi());
         float part = level / (float) wifiManager.getMaxSignalLevel();
         out.wifi = part > 0.6f ? 3 : part > 0.3f ? 2 : 1;
     }

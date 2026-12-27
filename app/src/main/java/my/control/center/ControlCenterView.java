@@ -47,11 +47,11 @@ final class ControlCenterView extends View {
     private VelocityTracker tracker;
 
     private final StatusReader status;
+    private final Toggles toggles;
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
-            status.read(painter);
-            invalidate();
+            refresh();
             postDelayed(this, STATUS_MS);
         }
     };
@@ -67,7 +67,14 @@ final class ControlCenterView extends View {
         this.host = host;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         status = new StatusReader(context);
+        toggles = new Toggles(context);
+        refresh();
+    }
+
+    private void refresh() {
         status.read(painter);
+        toggles.apply(painter); // только что нажатое не должно мигать обратно
+        invalidate();
     }
 
     @Override
@@ -196,8 +203,7 @@ final class ControlCenterView extends View {
     }
 
     private boolean onPowerButton(MotionEvent event) {
-        return Painter.POWER.contains(
-                (event.getX() - offset()) / scale(), event.getY() / scale());
+        return Painter.POWER.contains(toX(event.getX()), toY(event.getY()));
     }
 
     // ---- жесты внутри центра управления ----
@@ -256,7 +262,13 @@ final class ControlCenterView extends View {
                 if (openMenu) {
                     host.onPowerMenu();
                 } else if (expanded) {
-                    if (dragging ? velocity < -fling : !onRow(downX, downY)) setExpanded(false);
+                    int row = Painter.rowAt(toX(event.getX()), toY(event.getY()));
+                    if (dragging) {
+                        if (velocity < -fling) setExpanded(false);
+                    } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        if (row >= 0) toggle(row);
+                        else setExpanded(false);
+                    }
                 } else if (dragging) {
                     if (velocity < -fling || painter.open < 0.7f) close();
                     else open();
@@ -272,19 +284,31 @@ final class ControlCenterView extends View {
     }
 
     private void tap(float px, float py) {
-        float x = (px - offset()) / scale();
-        float y = py / scale();
-        if (Painter.CLUSTER.contains(x, y)) {
+        float x = toX(px);
+        float y = toY(py);
+        int icon = painter.content > 0.9f ? Painter.iconAt(x, y) : -1;
+        if (icon >= 0) {
+            toggle(icon);
+        } else if (Painter.CLUSTER.contains(x, y)) {
             setExpanded(true);
-        } else if (y > 790) {
+        } else if (y > 640) {
             close(); // нажатие по пустому месту внизу
         }
     }
 
-    private boolean onRow(float px, float py) {
-        float x = (px - offset()) / scale();
-        float y = py / scale();
-        return x >= 38 && x <= 355 && y >= 110 && y <= 738 && (y - 110) % 80 <= 68;
+    private void toggle(int item) {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        toggles.toggle(painter, item);
+        invalidate();
+    }
+
+    // пиксели окна в координаты макета
+    private float toX(float px) {
+        return (px - offset()) / scale();
+    }
+
+    private float toY(float py) {
+        return py / scale();
     }
 
     // ---- отрисовка ----

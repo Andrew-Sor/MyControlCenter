@@ -27,6 +27,7 @@ final class Painter {
     private static final int BLUE = 0xFF0A6CFF;
     private static final int GREEN = 0xFF30C755;
     private static final int RED = 0xFFF0444C;
+    private static final int ORANGE = 0xFFFF9500;
 
     /** Нижняя правая четверть плитки подключений: по нажатию на неё плитка разворачивается. */
     static final RectF CLUSTER = new RectF(LEFT + 75, TOP + 75, LEFT + 151, TOP + 151);
@@ -44,6 +45,11 @@ final class Painter {
     float powerSize;  // 0..1: круг под кнопкой питания растёт при нажатии
     float powerAlpha;
 
+    // переключатели в плитке подключений, в порядке показа
+    static final int WIFI = 0, DATA = 1, BLUETOOTH = 2, GPS = 3, HOTSPOT = 4, AIRPLANE = 5;
+    private static final float ROW_TOP = 180;   // первая строка развёрнутой плитки
+    private static final float ROW_STEP = 80;
+
     /** Кнопка питания: по этой области ловится удержание. */
     static final RectF POWER = new RectF(318, 8, 378, 68);
 
@@ -54,6 +60,10 @@ final class Painter {
     int battery = 100;
     boolean charging;
     boolean airplane;
+    boolean wifiOn;
+    boolean dataOn;
+    String wifiName = "";
+    int ringer = 2;   // 0 без звука, 1 вибрация, 2 звук
     boolean location;
     boolean vpn;
     boolean bluetooth;
@@ -186,46 +196,32 @@ final class Painter {
             end(canvas);
         }
 
-        button(canvas, 0, 2, "rotlock", LIGHT, RED);
-        button(canvas, 1, 2, "silent", LIGHT, RED);
+        // под подключениями
+        button(canvas, 0, 2, "key", vpn ? LIGHT : TILE, vpn ? BLUE : WHITE);
+        button(canvas, 1, 2, "moon", dnd ? LIGHT : TILE, dnd ? BLUE : WHITE);
+        capsule(canvas, 0, 3, "qr", "QR-сканер", null);
+        capsule(canvas, 0, 4, "eq", "Shazam", null);
+
+        // под плеером
         slider(canvas, 2, "sun", 0.40f, 0xFFFFC400);
         slider(canvas, 3, "volume", 0.43f, BLUE);
-        capsule(canvas, 0, 3, "moon", "Фокус", null);
-
-        capsule(canvas, 0, 4, "home", "Дверь", "Закрыта");
         button(canvas, 2, 4, "torch", TILE, WHITE);
-        button(canvas, 3, 4, "timer", TILE, WHITE);
+        button(canvas, 3, 4, ringer == 0 ? "silent" : ringer == 1 ? "vibration" : "bell",
+                ringer == 2 ? TILE : LIGHT, ringer == 2 ? WHITE : RED);
 
-        capsule(canvas, 0, 5, "home", "Гараж", "Закрыт");
-        button(canvas, 2, 5, "calc", TILE, WHITE);
-        button(canvas, 3, 5, "camera", TILE, WHITE);
-
-        button(canvas, 0, 6, "eq", TILE, WHITE);
-        button(canvas, 1, 6, "qr", TILE, WHITE);
-        button(canvas, 2, 6, "alarm", TILE, WHITE);
-        button(canvas, 3, 6, "record", LIGHT, RED);
-
-        button(canvas, 0, 7, "note", TILE, WHITE);
-        button(canvas, 1, 7, "moon", TILE, WHITE);
-        button(canvas, 2, 7, "remote", TILE, WHITE);
-        button(canvas, 3, 7, "mirror", TILE, WHITE);
-
+        // нижний ряд
+        button(canvas, 0, 5, "calc", TILE, WHITE);
+        button(canvas, 1, 5, "saver", TILE, WHITE);
+        button(canvas, 2, 5, "screenshot", TILE, WHITE);
+        button(canvas, 3, 5, "record", TILE, WHITE);
     }
 
     // ---- плитка подключений ----
 
-    // название, подпись, значок
-    private static final String[][] ROWS = {
-            {"Авиарежим", "Выкл.", "plane"},
-            {"Быстрая отправка", "Только контакты", "share"},
-            {"Wi-Fi", "Подключено", "wifi"},
-            {"Сотовые данные", "Вкл.", "cell"},
-            {"Bluetooth", "Вкл.", "bt"},
-            {"Точка доступа", "Выкл.", "link"},
-            {"VPN", "Выкл.", "vpn"},
-            {"Спутник", "Недоступно", "sat"},
-    };
-    private static final int[] COLORS = {OFF, BLUE, BLUE, GREEN, BLUE, OFF, OFF, OFF};
+    private static final String[] NAMES = {"Wi-Fi", "Мобильный интернет", "Bluetooth",
+            "GPS", "Точка доступа", "Режим «В самолёте»"};
+    private static final String[] ICONS = {"wifi", "cell", "bt", "location", "link", "plane"};
+    private static final int[] COLORS = {BLUE, GREEN, BLUE, BLUE, GREEN, ORANGE};
     // где значок стоит в свёрнутой плитке: x, y, радиус круга, размер значка
     private static final float[][] SMALL = {
             {40, 40, 28, 28},
@@ -234,13 +230,55 @@ final class Painter {
             {95, 95, 12.5f, 15},
             {127, 95, 12.5f, 15},
             {95, 127, 12.5f, 15},
-            {127, 127, 12.5f, 15},
-            {111, 111, 0, 0},
     };
+
+    boolean isOn(int item) {
+        switch (item) {
+            case WIFI: return wifiOn;
+            case DATA: return dataOn;
+            case BLUETOOTH: return bluetooth;
+            case GPS: return location;
+            case HOTSPOT: return hotspot;
+            default: return airplane;
+        }
+    }
+
+    void setOn(int item, boolean on) {
+        switch (item) {
+            case WIFI: wifiOn = on; break;
+            case DATA: dataOn = on; break;
+            case BLUETOOTH: bluetooth = on; break;
+            case GPS: location = on; break;
+            case HOTSPOT: hotspot = on; break;
+            default: airplane = on; break;
+        }
+    }
+
+    /** Большой значок свёрнутой плитки под пальцем или -1. */
+    static int iconAt(float x, float y) {
+        for (int i = 0; i < 3; i++) {
+            if (Math.hypot(x - LEFT - SMALL[i][0], y - TOP - SMALL[i][1]) <= 32) return i;
+        }
+        return -1;
+    }
+
+    /** Строка развёрнутой плитки под пальцем или -1. */
+    static int rowAt(float x, float y) {
+        float inside = y - ROW_TOP;
+        if (x < LEFT || x > LEFT + 317 || inside < 0 || inside % ROW_STEP > CELL) return -1;
+        int row = (int) (inside / ROW_STEP);
+        return row < NAMES.length ? row : -1;
+    }
+
+    private String subtitle(int item) {
+        if (!isOn(item)) return "Выкл.";
+        if (item == WIFI && !wifiName.isEmpty()) return wifiName;
+        return "Вкл.";
+    }
 
     /**
      * Одни и те же элементы в обоих состояниях: при развороте фон плитки растекается
-     * в восемь строк, а значки летят на свои места.
+     * в строки, а значки летят на свои места.
      */
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
@@ -251,8 +289,8 @@ final class Painter {
         appear(canvas, alpha * (1 - clamp(e)) + clamp(e), 0);
         begin(canvas, 0, 0, WIDTH, HEIGHT, alpha);
 
-        for (int i = 0; i < ROWS.length; i++) {
-            float rowTop = 110 + i * 80;
+        for (int i = 0; i < NAMES.length; i++) {
+            float rowTop = ROW_TOP + i * ROW_STEP;
             // общий фон свёрнутой плитки гаснет, фоны строк проявляются
             rect.set(LEFT, lerp(TOP, rowTop, e),
                     lerp(LEFT + 151, LEFT + 317, e), lerp(TOP + 151, rowTop + 68, e));
@@ -261,27 +299,24 @@ final class Painter {
             if (e > 0) canvas.drawRoundRect(rect, radius, radius, paint);
         }
         if (e < 1) {
-            rect.set(LEFT, TOP, lerp(LEFT + 151, LEFT + 317, e), lerp(TOP + 151, 738, e));
+            rect.set(LEFT, TOP, lerp(LEFT + 151, LEFT + 317, e), lerp(TOP + 151, ROW_TOP + NAMES.length * ROW_STEP - 12, e));
             paint.setColor(fade(TILE, 1 - clamp(e * 1.6f - 0.6f)));
             canvas.drawRoundRect(rect, 32, 32, paint);
         }
 
-        for (int i = 0; i < ROWS.length; i++) {
-            float rowTop = 110 + i * 80;
+        for (int i = 0; i < NAMES.length; i++) {
+            float rowTop = ROW_TOP + i * ROW_STEP;
             float[] small = SMALL[i];
             float cx = lerp(LEFT + small[0], LEFT + 36, e);
             float cy = lerp(TOP + small[1], rowTop + 34, e);
-            float r = lerp(small[2], 22, e);
-            if (r <= 0) continue;
-            circle(canvas, cx, cy, r, COLORS[i]);
-            Icons.draw(canvas, ROWS[i][2], cx, cy, lerp(small[3], 24, e),
-                    COLORS[i] == OFF && small[2] < 20 && e < 0.5f ? GREY : WHITE);
+            circle(canvas, cx, cy, lerp(small[2], 22, e), isOn(i) ? COLORS[i] : OFF);
+            Icons.draw(canvas, ICONS[i], cx, cy, lerp(small[3], 24, e), WHITE);
 
             float label = clamp(e * 2.5f - 1.3f);
             if (label > 0) {
-                text(canvas, ROWS[i][0], cx + 34, cy - 3, 15, fade(WHITE, label),
+                text(canvas, NAMES[i], cx + 34, cy - 3, 15, fade(WHITE, label),
                         Paint.Align.LEFT, true);
-                text(canvas, ROWS[i][1], cx + 34, cy + 16, 13, fade(GREY, label),
+                text(canvas, subtitle(i), cx + 34, cy + 16, 13, fade(GREY, label),
                         Paint.Align.LEFT, false);
             }
         }
