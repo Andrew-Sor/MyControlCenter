@@ -1,0 +1,322 @@
+package my.control.center;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+
+/**
+ * Рисует центр управления. Все координаты в «пунктах» макета 393x852 (как на iPhone),
+ * масштаб под экран задаёт ControlCenterView.
+ */
+final class Painter {
+
+    static final float WIDTH = 393;
+    static final float HEIGHT = 852;
+
+    private static final float LEFT = 38;
+    private static final float TOP = 130;
+    private static final float CELL = 68;
+    private static final float STEP = 83; // ячейка + промежуток 15
+
+    private static final int TILE = 0x59000000;
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int GREY = 0x99FFFFFF;
+    private static final int LIGHT = 0xE8FFFFFF;
+    private static final int OFF = 0x2EFFFFFF;
+    private static final int BLUE = 0xFF0A6CFF;
+    private static final int GREEN = 0xFF30C755;
+    private static final int RED = 0xFFF0444C;
+
+    /** Нижняя правая четверть плитки подключений: по нажатию на неё плитка разворачивается. */
+    static final RectF CLUSTER = new RectF(LEFT + 75, TOP + 75, LEFT + 151, TOP + 151);
+
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rect = new RectF();
+    private final RectF layer = new RectF();
+
+    // состояние кадра
+    float open;    // 0..1: насколько вытянута шторка
+    float content; // 0..1: появление плиток
+    float expand;  // 0..1: разворот плитки подключений
+    float stretch; // дотягивание за крайнее положение
+
+    String carrier = "";
+    int battery = 100;
+
+    void draw(Canvas canvas) {
+        drawStatus(canvas);
+        if (content > 0) drawTiles(canvas);
+        drawConnectivity(canvas);
+    }
+
+    /** Строка оператора и батареи выезжает с места статус-бара. */
+    private void drawStatus(Canvas canvas) {
+        float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(expand * 2));
+        if (alpha <= 0) return;
+        float y = 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
+        begin(canvas, 0, y - 20, WIDTH, y + 20, alpha);
+        Icons.draw(canvas, "cell", 50, y, 17, WHITE);
+        text(canvas, carrier, 62, y + 5, 14, WHITE, Paint.Align.LEFT, true);
+        float after = 62 + paint.measureText(carrier);
+        Icons.draw(canvas, "wifi", after + 12, y, 17, WHITE);
+
+        text(canvas, battery + "%", 322, y + 5, 14, WHITE, Paint.Align.RIGHT, true);
+        round(canvas, 327, y - 6, 352, y + 6, 4, 0x66FFFFFF);
+        round(canvas, 328.5f, y - 4.5f, 328.5f + 22 * battery / 100f, y + 4.5f, 2.5f, WHITE);
+        round(canvas, 353, y - 2, 355, y + 2, 1, 0x66FFFFFF);
+        canvas.restore();
+    }
+
+    private void drawTiles(Canvas canvas) {
+        // «+» и выключение
+        float corner = content * (1 - clamp(expand * 2));
+        if (corner > 0) {
+            begin(canvas, 0, 0, WIDTH, 70, corner);
+            Icons.draw(canvas, "plus", 45, 38, 22, WHITE);
+            Icons.draw(canvas, "power", 348, 38, 20, WHITE);
+            canvas.restore();
+        }
+
+        // плеер
+        if (tile(canvas, 2, 0, 2, 2, 32, TILE)) {
+            float x = x(2), y = TOP;
+            round(canvas, x + 14, y + 14, x + 64, y + 64, 12, 0x33FFFFFF);
+            Icons.draw(canvas, "music", x + 39, y + 39, 24, GREY);
+            circle(canvas, x + 124, y + 30, 16, OFF);
+            Icons.draw(canvas, "cast", x + 124, y + 30, 17, WHITE);
+            text(canvas, "Не воспроизводится", x + 75.5f, y + 98, 12.5f, GREY,
+                    Paint.Align.CENTER, false);
+            Icons.draw(canvas, "prev", x + 34, y + 124, 30, WHITE);
+            Icons.draw(canvas, "play", x + 76, y + 124, 40, WHITE);
+            Icons.draw(canvas, "next", x + 118, y + 124, 30, WHITE);
+            end(canvas);
+        }
+
+        button(canvas, 0, 2, "rotlock", LIGHT, RED);
+        button(canvas, 1, 2, "silent", LIGHT, RED);
+        slider(canvas, 2, "sun", 0.40f, 0xFFFFC400);
+        slider(canvas, 3, "volume", 0.43f, BLUE);
+        capsule(canvas, 0, 3, "moon", "Фокус", null);
+
+        capsule(canvas, 0, 4, "home", "Дверь", "Закрыта");
+        button(canvas, 2, 4, "torch", TILE, WHITE);
+        button(canvas, 3, 4, "timer", TILE, WHITE);
+
+        capsule(canvas, 0, 5, "home", "Гараж", "Закрыт");
+        button(canvas, 2, 5, "calc", TILE, WHITE);
+        button(canvas, 3, 5, "camera", TILE, WHITE);
+
+        button(canvas, 0, 6, "eq", TILE, WHITE);
+        button(canvas, 1, 6, "qr", TILE, WHITE);
+        button(canvas, 2, 6, "alarm", TILE, WHITE);
+        button(canvas, 3, 6, "record", LIGHT, RED);
+
+        button(canvas, 0, 7, "note", TILE, WHITE);
+        button(canvas, 1, 7, "moon", TILE, WHITE);
+        button(canvas, 2, 7, "remote", TILE, WHITE);
+        button(canvas, 3, 7, "mirror", TILE, WHITE);
+
+        // значки страниц справа
+        float side = content * (1 - clamp(expand * 2));
+        if (side > 0) {
+            begin(canvas, 360, 300, WIDTH, 480, side);
+            Icons.draw(canvas, "heart", 376, 328, 15, WHITE);
+            Icons.draw(canvas, "music", 376, 364, 15, 0x66FFFFFF);
+            Icons.draw(canvas, "home", 376, 400, 15, 0x66FFFFFF);
+            Icons.draw(canvas, "antenna", 376, 436, 15, 0x66FFFFFF);
+            canvas.restore();
+        }
+    }
+
+    // ---- плитка подключений ----
+
+    // название, подпись, значок
+    private static final String[][] ROWS = {
+            {"Авиарежим", "Выкл.", "plane"},
+            {"Быстрая отправка", "Только контакты", "share"},
+            {"Wi-Fi", "Подключено", "wifi"},
+            {"Сотовые данные", "Вкл.", "cell"},
+            {"Bluetooth", "Вкл.", "bt"},
+            {"Точка доступа", "Выкл.", "link"},
+            {"VPN", "Выкл.", "vpn"},
+            {"Спутник", "Недоступно", "sat"},
+    };
+    private static final int[] COLORS = {OFF, BLUE, BLUE, GREEN, BLUE, OFF, OFF, OFF};
+    // где значок стоит в свёрнутой плитке: x, y, радиус круга, размер значка
+    private static final float[][] SMALL = {
+            {40, 40, 28, 28},
+            {111, 40, 28, 28},
+            {40, 111, 28, 28},
+            {95, 95, 12.5f, 15},
+            {127, 95, 12.5f, 15},
+            {95, 127, 12.5f, 15},
+            {127, 127, 12.5f, 15},
+            {111, 111, 0, 0},
+    };
+
+    /**
+     * Одни и те же элементы в обоих состояниях: при развороте фон плитки растекается
+     * в восемь строк, а значки летят на свои места.
+     */
+    private void drawConnectivity(Canvas canvas) {
+        float e = expand;
+        float alpha = rowAlpha(0);
+        if (alpha <= 0) return;
+
+        canvas.save();
+        appear(canvas, alpha * (1 - clamp(e)) + clamp(e), 0);
+        begin(canvas, 0, 0, WIDTH, HEIGHT, alpha);
+
+        for (int i = 0; i < ROWS.length; i++) {
+            float rowTop = 110 + i * 80;
+            // общий фон свёрнутой плитки гаснет, фоны строк проявляются
+            rect.set(LEFT, lerp(TOP, rowTop, e),
+                    lerp(LEFT + 151, LEFT + 317, e), lerp(TOP + 151, rowTop + 68, e));
+            float radius = lerp(32, 30, e);
+            paint.setColor(fade(TILE, clamp(e * 1.6f - 0.6f)));
+            if (e > 0) canvas.drawRoundRect(rect, radius, radius, paint);
+        }
+        if (e < 1) {
+            rect.set(LEFT, TOP, lerp(LEFT + 151, LEFT + 317, e), lerp(TOP + 151, 738, e));
+            paint.setColor(fade(TILE, 1 - clamp(e * 1.6f - 0.6f)));
+            canvas.drawRoundRect(rect, 32, 32, paint);
+        }
+
+        for (int i = 0; i < ROWS.length; i++) {
+            float rowTop = 110 + i * 80;
+            float[] small = SMALL[i];
+            float cx = lerp(LEFT + small[0], LEFT + 36, e);
+            float cy = lerp(TOP + small[1], rowTop + 34, e);
+            float r = lerp(small[2], 22, e);
+            if (r <= 0) continue;
+            circle(canvas, cx, cy, r, COLORS[i]);
+            Icons.draw(canvas, ROWS[i][2], cx, cy, lerp(small[3], 24, e),
+                    COLORS[i] == OFF && small[2] < 20 && e < 0.5f ? GREY : WHITE);
+
+            float label = clamp(e * 2.5f - 1.3f);
+            if (label > 0) {
+                text(canvas, ROWS[i][0], cx + 34, cy - 3, 15, fade(WHITE, label),
+                        Paint.Align.LEFT, true);
+                text(canvas, ROWS[i][1], cx + 34, cy + 16, 13, fade(GREY, label),
+                        Paint.Align.LEFT, false);
+            }
+        }
+        canvas.restore();
+        canvas.restore();
+    }
+
+    // ---- общие элементы ----
+
+    private static float x(int column) {
+        return LEFT + column * STEP;
+    }
+
+    /** Плитки появляются по очереди сверху вниз. */
+    private float rowAlpha(int row) {
+        return clamp(content * 1.35f - row * 0.05f);
+    }
+
+    /** Подрастание и спуск при появлении, расхождение рядов при дотягивании. */
+    private void appear(Canvas canvas, float alpha, int row) {
+        float scale = 0.84f + 0.16f * alpha;
+        canvas.translate(0, -24 * (1 - alpha) + stretch * (row + 2) / 6f);
+        canvas.scale(scale, scale, WIDTH / 2, TOP);
+    }
+
+    /** Фон плитки. Если вернулось true, после содержимого нужно вызвать end(). */
+    private boolean tile(Canvas canvas, int column, int row, int width, int height,
+            float radius, int color) {
+        float alpha = rowAlpha(row) * (1 - clamp(expand * 1.6f));
+        if (alpha <= 0) return false;
+        float left = x(column), top = TOP + row * STEP;
+        float right = left + width * STEP - 15, bottom = top + height * STEP - 15;
+        canvas.save();
+        // при развороте подключений остальное отступает назад
+        float back = 1 - 0.08f * clamp(expand);
+        canvas.scale(back, back, WIDTH / 2, HEIGHT / 2);
+        appear(canvas, rowAlpha(row), row);
+        begin(canvas, left, top, right, bottom, alpha);
+        round(canvas, left, top, right, bottom, radius, color);
+        return true;
+    }
+
+    private void end(Canvas canvas) {
+        canvas.restore();
+        canvas.restore();
+    }
+
+    private void button(Canvas canvas, int column, int row, String icon, int back, int front) {
+        if (!tile(canvas, column, row, 1, 1, CELL / 2, back)) return;
+        Icons.draw(canvas, icon, x(column) + CELL / 2, TOP + row * STEP + CELL / 2, 30, front);
+        end(canvas);
+    }
+
+    private void capsule(Canvas canvas, int column, int row, String icon, String title,
+            String subtitle) {
+        if (!tile(canvas, column, row, 2, 1, 30, TILE)) return;
+        float x = x(column), y = TOP + row * STEP;
+        circle(canvas, x + 33, y + 34, 21, OFF);
+        Icons.draw(canvas, icon, x + 33, y + 34, 24, WHITE);
+        if (subtitle == null) {
+            text(canvas, title, x + 60, y + 39, 11.5f, WHITE, Paint.Align.LEFT, true);
+        } else {
+            text(canvas, title, x + 60, y + 31, 11.5f, WHITE, Paint.Align.LEFT, true);
+            text(canvas, subtitle, x + 60, y + 47, 11.5f, GREY, Paint.Align.LEFT, false);
+        }
+        end(canvas);
+    }
+
+    private void slider(Canvas canvas, int column, String icon, float value, int iconColor) {
+        if (!tile(canvas, column, 2, 1, 2, 24, TILE)) return;
+        float left = x(column), top = TOP + 2 * STEP, height = 2 * STEP - 15;
+        // заливка обрезана по скруглению самого ползунка
+        canvas.save();
+        canvas.clipRect(left, top + height * (1 - value), left + CELL, top + height);
+        round(canvas, left, top, left + CELL, top + height, 24, LIGHT);
+        canvas.restore();
+        Icons.draw(canvas, icon, left + CELL / 2, top + height - 34, 27, iconColor);
+        end(canvas);
+    }
+
+    // ---- примитивы ----
+
+    private void begin(Canvas canvas, float l, float t, float r, float b, float alpha) {
+        layer.set(l - 4, t - 4, r + 4, b + 4);
+        canvas.saveLayerAlpha(layer, Math.round(255 * clamp(alpha)));
+    }
+
+    private void round(Canvas canvas, float l, float t, float r, float b, float radius,
+            int color) {
+        rect.set(l, t, r, b);
+        paint.setColor(color);
+        canvas.drawRoundRect(rect, radius, radius, paint);
+    }
+
+    private void circle(Canvas canvas, float cx, float cy, float radius, int color) {
+        paint.setColor(color);
+        canvas.drawCircle(cx, cy, radius, paint);
+    }
+
+    private void text(Canvas canvas, String value, float x, float y, float size, int color,
+            Paint.Align align, boolean medium) {
+        paint.setColor(color);
+        paint.setTextSize(size);
+        paint.setTextAlign(align);
+        paint.setTypeface(Typeface.create(medium ? "sans-serif-medium" : "sans-serif",
+                Typeface.NORMAL));
+        canvas.drawText(value, x, y, paint);
+    }
+
+    private static int fade(int color, float amount) {
+        return (Math.round((color >>> 24) * clamp(amount)) << 24) | (color & 0xFFFFFF);
+    }
+
+    private static float lerp(float from, float to, float t) {
+        return from + (to - from) * t;
+    }
+
+    static float clamp(float value) {
+        return value < 0 ? 0 : value > 1 ? 1 : value;
+    }
+}

@@ -1,0 +1,261 @@
+package my.control.center;
+
+import android.animation.TimeInterpolator;
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.os.BatteryManager;
+import android.telephony.TelephonyManager;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.animation.DecelerateInterpolator;
+
+/** Анимации и жесты. Само рисование в Painter. */
+final class ControlCenterView extends View {
+
+    interface Host {
+        void onOpenChanged(float open);
+        void onClosed();
+    }
+
+    private static final float SCRIM = 0.14f;          // затемнение фона
+    private static final float EXPANDED_SCRIM = 0.22f; // добавка при развороте плитки
+    private static final float CONTENT_AT = 0.45f;     // с какого места появляются плитки
+    private static final int OPEN_MS = 300;
+    private static final int CONTENT_MS = 320;
+    private static final int EXPAND_MS = 450;
+
+    private final Painter painter = new Painter();
+    private final Host host;
+    private final float slop;
+
+    private ValueAnimator openAnimator;
+    private ValueAnimator contentAnimator;
+    private ValueAnimator expandAnimator;
+    private ValueAnimator stretchAnimator;
+    private float contentTarget;
+    private boolean expanded;
+    private boolean closing;
+
+    private float downX;
+    private float downY;
+    private boolean dragging;
+    private VelocityTracker tracker;
+
+    ControlCenterView(Context context, Host host) {
+        super(context);
+        this.host = host;
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
+
+        TelephonyManager phone = context.getSystemService(TelephonyManager.class);
+        String name = phone == null ? "" : phone.getNetworkOperatorName();
+        painter.carrier = name == null || name.isEmpty() ? "Нет сети" : name;
+        painter.battery = context.getSystemService(BatteryManager.class)
+                .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+    }
+
+    boolean isClosing() {
+        return closing;
+    }
+
+    // ---- управление извне (жест от статус-бара) ----
+
+    /** Палец тянет: distance — путь от точки касания вниз, в пикселях. */
+    void drag(float distance) {
+        if (closing) return;
+        cancel(openAnimator);
+        cancel(stretchAnimator);
+        float full = getResources().getDisplayMetrics().heightPixels * 0.24f;
+        setOpen(Painter.clamp(distance / full));
+        // окно может быть ещё не размечено, поэтому масштаб берём от ширины экрана
+        float extra = Math.max(0, distance - full)
+                / (getResources().getDisplayMetrics().widthPixels / Painter.WIDTH);
+        painter.stretch = (float) (60 * (1 - Math.exp(-extra / 260)));
+        showContent(painter.open >= CONTENT_AT);
+    }
+
+    /** Палец отпущен: velocity — скорость по вертикали, пикс/с, вниз положительная. */
+    void release(float velocity) {
+        float fling = 250 * getResources().getDisplayMetrics().density;
+        if (velocity < -fling || (velocity <= fling && painter.open < CONTENT_AT)) {
+            close();
+        } else {
+            open();
+        }
+    }
+
+    void open() {
+        if (closing) return;
+        showContent(true);
+        openAnimator = run(openAnimator, painter.open, 1, OPEN_MS, new DecelerateInterpolator(2),
+                this::setOpen);
+        stretchAnimator = run(stretchAnimator, painter.stretch, 0, EXPAND_MS, ControlCenterView::spring,
+                value -> painter.stretch = value);
+    }
+
+    void close() {
+        if (closing) return;
+        closing = true;
+        showContent(false);
+        expanded = false;
+        expandAnimator = run(expandAnimator, painter.expand, 0, OPEN_MS,
+                new DecelerateInterpolator(2), value -> painter.expand = value);
+        stretchAnimator = run(stretchAnimator, painter.stretch, 0, OPEN_MS,
+                new DecelerateInterpolator(), value -> painter.stretch = value);
+        openAnimator = run(openAnimator, painter.open, 0, OPEN_MS, new DecelerateInterpolator(),
+                value -> {
+                    setOpen(value);
+                    if (value == 0) post(host::onClosed);
+                });
+    }
+
+    /** «Назад»: сначала сворачиваем плитку, потом закрываем всё. */
+    void back() {
+        if (expanded) setExpanded(false);
+        else close();
+    }
+
+    private void setOpen(float value) {
+        painter.open = value;
+        host.onOpenChanged(value);
+        invalidate();
+    }
+
+    private void showContent(boolean show) {
+        float target = show ? 1 : 0;
+        if (target == contentTarget) return;
+        contentTarget = target;
+        contentAnimator = run(contentAnimator, painter.content, target,
+                show ? CONTENT_MS : OPEN_MS * 2 / 3, new DecelerateInterpolator(1.5f),
+                value -> painter.content = value);
+    }
+
+    private void setExpanded(boolean value) {
+        expanded = value;
+        expandAnimator = run(expandAnimator, painter.expand, value ? 1 : 0, EXPAND_MS,
+                ControlCenterView::spring, v -> painter.expand = v);
+    }
+
+    // ---- жесты внутри центра управления ----
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (closing) return true;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getRawX();
+                downY = event.getRawY();
+                dragging = false;
+                tracker = VelocityTracker.obtain();
+                tracker.addMovement(event);
+                break;
+            case MotionEvent.ACTION_MOVE: {
+                if (tracker == null) break;
+                tracker.addMovement(event);
+                float dy = event.getRawY() - downY;
+                if (!dragging && Math.abs(dy) > slop) dragging = true;
+                if (dragging && !expanded) {
+                    cancel(openAnimator);
+                    cancel(stretchAnimator);
+                    float full = getHeight() * 0.35f;
+                    setOpen(Painter.clamp(1 + Math.min(0, dy) / full));
+                    float extra = Math.max(0, dy) / scale();
+                    painter.stretch = (float) (60 * (1 - Math.exp(-extra / 260)));
+                    showContent(painter.open >= 0.7f);
+                }
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                if (tracker == null) break;
+                tracker.addMovement(event);
+                tracker.computeCurrentVelocity(1000);
+                float velocity = tracker.getYVelocity();
+                tracker.recycle();
+                tracker = null;
+                float fling = 250 * getResources().getDisplayMetrics().density;
+                if (expanded) {
+                    if (dragging ? velocity < -fling : !onRow(downX, downY)) setExpanded(false);
+                } else if (dragging) {
+                    if (velocity < -fling || painter.open < 0.7f) close();
+                    else open();
+                } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    tap(event.getX(), event.getY());
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        return true;
+    }
+
+    private void tap(float px, float py) {
+        float x = (px - offset()) / scale();
+        float y = py / scale();
+        if (Painter.CLUSTER.contains(x, y)) {
+            setExpanded(true);
+        } else if (y > 790) {
+            close(); // нажатие по пустому месту внизу
+        }
+    }
+
+    private boolean onRow(float px, float py) {
+        float x = (px - offset()) / scale();
+        float y = py / scale();
+        return x >= 38 && x <= 355 && y >= 110 && y <= 738 && (y - 110) % 80 <= 68;
+    }
+
+    // ---- отрисовка ----
+
+    private float scale() {
+        return Math.min(getWidth() / Painter.WIDTH, getHeight() / Painter.HEIGHT);
+    }
+
+    private float offset() {
+        return (getWidth() - Painter.WIDTH * scale()) / 2;
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        float dim = SCRIM * painter.open + EXPANDED_SCRIM * Painter.clamp(painter.expand);
+        canvas.drawColor(Math.round(255 * dim) << 24);
+        canvas.save();
+        canvas.translate(offset(), 0);
+        canvas.scale(scale(), scale());
+        painter.draw(canvas);
+        canvas.restore();
+    }
+
+    // ---- служебное ----
+
+    private interface Setter {
+        void set(float value);
+    }
+
+    private ValueAnimator run(ValueAnimator old, float from, float to, int duration,
+            TimeInterpolator interpolator, Setter setter) {
+        cancel(old);
+        ValueAnimator animator = ValueAnimator.ofFloat(from, to);
+        animator.setDuration(duration);
+        animator.setInterpolator(interpolator);
+        animator.addUpdateListener(a -> {
+            setter.set((float) a.getAnimatedValue());
+            invalidate();
+        });
+        animator.start();
+        return animator;
+    }
+
+    private static void cancel(ValueAnimator animator) {
+        if (animator != null) animator.cancel();
+    }
+
+    /** Пружина с лёгким перелётом. */
+    private static float spring(float t) {
+        if (t >= 1) return 1;
+        return (float) (1 - Math.exp(-7 * t) * (Math.cos(5 * t) + 1.4 * Math.sin(5 * t)));
+    }
+}
