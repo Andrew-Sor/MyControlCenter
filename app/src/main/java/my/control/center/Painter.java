@@ -2,6 +2,8 @@ package my.control.center;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 
@@ -449,23 +451,55 @@ final class Painter {
         paint.setStrokeCap(Paint.Cap.BUTT);
     }
 
-    /** Динамик: перечёркнутый на нуле, дальше до трёх волн по мере громкости. */
+    // значения громкости, с которых появляется первая, вторая и третья волна
+    private static final float[] WAVE_FROM = {0.10f, 0.50f, 0.90f};
+    private static final float[] WAVE_RADIUS = {5.6f, 9.6f, 13.6f};
+    private static final float[] WAVE_WIDTH = {5.75f, 4f, 4f}; // насколько расширяет значок
+    private static final float SPEAKER_WIDTH = 10.5f;
+    private static final PorterDuffXfermode CLEAR = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
+
+    /**
+     * Значок меняется не вслед за пальцем, а на порогах: каждое изменение идёт
+     * своей анимацией, и вся композиция остаётся по центру.
+     */
     private void drawSpeaker(Canvas canvas, float cx, float cy, float value) {
-        if (value <= 0.001f) {
-            Icons.draw(canvas, "mute", cx, cy, 28, BLUE);
-            return;
-        }
-        Icons.draw(canvas, "speaker", cx - 6, cy, 28, BLUE);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.3f);
-        paint.setStrokeCap(Paint.Cap.ROUND);
+        float[] waves = new float[3];
+        float width = SPEAKER_WIDTH;
         for (int i = 0; i < 3; i++) {
-            float wave = i == 0 ? 1 : clamp(value * 3 - i);
-            if (wave <= 0) continue;
-            float r = 5 + 4.5f * i;
-            rect.set(cx - 4 - r, cy - r, cx - 4 + r, cy + r);
-            paint.setColor(fade(BLUE, wave));
+            waves[i] = fade("wave" + i, value >= WAVE_FROM[i] ? 1 : 0, 250);
+            width += WAVE_WIDTH[i] * waves[i];
+        }
+        float left = cx - width / 2;
+        float slash = fade("slash", value < 0.02f ? 1 : 0, 250);
+
+        // слой нужен, чтобы вокруг черты был просвет в самом динамике
+        if (slash > 0) begin(canvas, cx - 18, cy - 16, cx + 18, cy + 16, 1);
+        Icons.draw(canvas, "speaker", left + 5.83f, cy, 28, BLUE);
+
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(2.3f);
+        float origin = left + SPEAKER_WIDTH - 1;
+        for (int i = 0; i < 3; i++) {
+            if (waves[i] <= 0) continue;
+            float r = WAVE_RADIUS[i];
+            rect.set(origin - r, cy - r, origin + r, cy + r);
+            paint.setColor(fade(BLUE, waves[i]));
             canvas.drawArc(rect, -42, 84, false, paint);
+        }
+
+        if (slash > 0) {
+            // верхний конец закреплён, нижний подтягивается к нему
+            float x = cx - 9, y = cy - 10;
+            float toX = x + 18 * slash, toY = y + 20 * slash;
+            paint.setXfermode(CLEAR);
+            paint.setStrokeWidth(6);
+            canvas.drawLine(x, y, toX, toY, paint);
+            paint.setXfermode(null);
+            paint.setStrokeWidth(2.5f);
+            paint.setColor(BLUE);
+            canvas.drawLine(x, y, toX, toY, paint);
+            canvas.restore();
         }
         paint.setStyle(Paint.Style.FILL);
         paint.setStrokeCap(Paint.Cap.BUTT);

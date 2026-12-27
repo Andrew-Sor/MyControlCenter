@@ -3,6 +3,8 @@ package my.control.center;
 import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.view.Display;
 
@@ -12,17 +14,28 @@ import de.robv.android.xposed.XposedHelpers;
 /** Яркость и громкость медиа. Значения от 0 до 1, как их показывают ползунки. */
 final class Sliders {
 
-    private static final int SETTLE_MS = 600; // система применяет яркость не мгновенно
+    private static final int SETTLE_MS = 600; // система применяет значение не мгновенно
+    private static Handler background;
 
     private final DisplayManager displays;
     private final AudioManager audio;
     private long brightnessSetAt;
+    private long volumeSetAt;
+    private int sentVolume = -1;
+    private Runnable pendingVolume;
     private float minimum = 0;
     private float maximum = 1;
+    private final int maxVolume;
 
     Sliders(Context context) {
         displays = context.getSystemService(DisplayManager.class);
         audio = context.getSystemService(AudioManager.class);
+        maxVolume = Math.max(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 1);
+        if (background == null) {
+            HandlerThread thread = new HandlerThread("MyControlCenter");
+            thread.start();
+            background = new Handler(thread.getLooper());
+        }
     }
 
     void read(Painter painter) {
@@ -40,10 +53,11 @@ final class Sliders {
                 XposedBridge.log(t);
             }
         }
-        if (painter.dragged != Painter.VOLUME) {
+        if (painter.dragged != Painter.VOLUME
+                && SystemClock.uptimeMillis() - volumeSetAt > SETTLE_MS) {
+            sentVolume = -1;
             int index = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            painter.sliders[Painter.VOLUME] = index / (float) Math.max(max, 1);
+            painter.sliders[Painter.VOLUME] = index / (float) maxVolume;
         }
     }
 
@@ -51,10 +65,7 @@ final class Sliders {
     void set(int which, float value, boolean finished) {
         try {
             if (which == Painter.VOLUME) {
-                int index = Math.round(value * audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-                if (index != audio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
-                }
+                setVolume(Math.round(value * maxVolume));
                 return;
             }
             brightnessSetAt = SystemClock.uptimeMillis();
@@ -65,6 +76,22 @@ final class Sliders {
             XposedBridge.log("MyControlCenter: slider " + which + " failed");
             XposedBridge.log(t);
         }
+    }
+
+    /** Вызов системный и может ждать, поэтому идёт не в потоке интерфейса. */
+    private void setVolume(int index) {
+        volumeSetAt = SystemClock.uptimeMillis();
+        if (index == sentVolume) return;
+        sentVolume = index;
+        if (pendingVolume != null) background.removeCallbacks(pendingVolume);
+        pendingVolume = () -> {
+            try {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
+            } catch (Throwable t) {
+                XposedBridge.log(t);
+            }
+        };
+        background.post(pendingVolume);
     }
 
     // Та же кривая, что у штатного ползунка (BrightnessUtils): глазу яркость кажется ровной.

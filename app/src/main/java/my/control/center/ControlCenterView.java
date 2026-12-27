@@ -59,13 +59,15 @@ final class ControlCenterView extends View {
     private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            refresh();
+            // только ползунки: полное обновление на каждый шаг громкости тормозило жест
+            sliders.read(painter);
+            invalidate();
         }
     };
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
-            refresh();
+            if (painter.dragged < 0) refresh(); // под пальцем ничего тяжёлого
             postDelayed(this, STATUS_MS);
         }
     };
