@@ -105,6 +105,7 @@ final class Toggles {
             case Painter.TORCH:
                 try {
                     context.getSystemService(CameraManager.class).setTorchMode(torchCamera(), on);
+                    Torch.set(on);
                 } catch (CameraAccessException e) {
                     throw new IllegalStateException(e); // камера занята
                 }

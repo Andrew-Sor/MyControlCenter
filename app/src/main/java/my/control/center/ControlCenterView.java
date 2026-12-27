@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
-import android.hardware.camera2.CameraManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -64,17 +63,6 @@ final class ControlCenterView extends View {
     private final Sliders sliders;
     private float sliderStart;
     private Runnable afterClose; // выполнить, когда центр управления уже скрыт
-    private String torchId;
-
-    // состояние фонарика приходит сразу после подписки и при каждом изменении
-    private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
-        @Override
-        public void onTorchModeChanged(String cameraId, boolean enabled) {
-            if (!cameraId.equals(torchId)) return;
-            painter.torch = enabled;
-            invalidate();
-        }
-    };
 
     // кнопки громкости на корпусе двигают ползунок сразу, не дожидаясь опроса
     private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
@@ -107,12 +95,13 @@ final class ControlCenterView extends View {
         toggles = new Toggles(context);
         sliders = new Sliders(context);
         vpnApps = new VpnApps(context);
-        torchId = toggles.torchCamera();
+        Torch.watch(context, toggles.torchCamera());
         refresh();
     }
 
     private void refresh() {
         status.read(painter);
+        painter.torch = Torch.on;
         toggles.apply(painter); // только что нажатое не должно мигать обратно
         sliders.read(painter);
         invalidate();
@@ -122,8 +111,10 @@ final class ControlCenterView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(updateStatus);
-        getContext().getSystemService(CameraManager.class)
-                .registerTorchCallback(torchCallback, getHandler());
+        Torch.listener = () -> {
+            painter.torch = Torch.on;
+            invalidate();
+        };
         getContext().registerReceiver(volumeReceiver,
                 new IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
                 Context.RECEIVER_EXPORTED);
@@ -134,7 +125,7 @@ final class ControlCenterView extends View {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
         releaseSlider();
-        getContext().getSystemService(CameraManager.class).unregisterTorchCallback(torchCallback);
+        Torch.listener = null;
         getContext().unregisterReceiver(volumeReceiver);
         super.onDetachedFromWindow();
     }
