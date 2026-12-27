@@ -321,11 +321,15 @@ final class Painter {
      */
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
-        float alpha = rowAlpha(0) * (1 - clamp(vpnExpand * 1.6f));
+        float shown = rowAlpha(0);
+        float alpha = shown * (1 - clamp(vpnExpand * 1.6f));
         if (alpha <= 0) return;
 
         canvas.save();
-        appear(canvas, alpha * (1 - clamp(e)) + clamp(e), 0);
+        // при развороте VPN отступает к центру вместе с остальными плитками
+        stepBack(canvas, vpnExpand);
+        // гаснет отдельно от движения: иначе прозрачность сдвигала бы плитку вверх
+        appear(canvas, shown * (1 - clamp(e)) + clamp(e), 0);
         begin(canvas, 0, 0, WIDTH, HEIGHT, alpha);
 
         for (int i = 0; i < NAMES.length; i++) {
@@ -430,6 +434,11 @@ final class Painter {
         return clamp(content * 1.35f - row * 0.05f);
     }
 
+    private void stepBack(Canvas canvas, float amount) {
+        float back = 1 - 0.08f * clamp(amount);
+        canvas.scale(back, back, WIDTH / 2, HEIGHT / 2);
+    }
+
     /** Подрастание и спуск при появлении, расхождение рядов при дотягивании. */
     private void appear(Canvas canvas, float alpha, int row) {
         float scale = 0.84f + 0.16f * alpha;
@@ -446,8 +455,7 @@ final class Painter {
         float right = left + width * STEP - 15, bottom = top + height * STEP - 15;
         canvas.save();
         // при развороте подключений остальное отступает назад
-        float back = 1 - 0.08f * clamp(unfolded());
-        canvas.scale(back, back, WIDTH / 2, HEIGHT / 2);
+        stepBack(canvas, unfolded());
         appear(canvas, rowAlpha(row), row);
         begin(canvas, left, top, right, bottom, alpha);
         round(canvas, left, top, right, bottom, radius, color);
