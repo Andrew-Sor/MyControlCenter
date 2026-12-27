@@ -4,8 +4,7 @@ import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.os.BatteryManager;
-import android.telephony.TelephonyManager;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -18,6 +17,7 @@ final class ControlCenterView extends View {
     interface Host {
         void onOpenChanged(float open);
         void onClosed();
+        void onPowerMenu();
     }
 
     private static final float SCRIM = 0.14f;          // затемнение фона
@@ -26,6 +26,8 @@ final class ControlCenterView extends View {
     private static final int OPEN_MS = 300;
     private static final int CONTENT_MS = 320;
     private static final int EXPAND_MS = 450;
+    private static final int POWER_HOLD_MS = 600;
+    private static final int STATUS_MS = 1000; // как часто обновлять строку статуса
 
     private final Painter painter = new Painter();
     private final Host host;
@@ -44,16 +46,43 @@ final class ControlCenterView extends View {
     private boolean dragging;
     private VelocityTracker tracker;
 
+    private final StatusReader status;
+    private final Runnable updateStatus = new Runnable() {
+        @Override
+        public void run() {
+            status.read(painter);
+            invalidate();
+            postDelayed(this, STATUS_MS);
+        }
+    };
+
+    private final Runnable powerHeld = this::openPowerMenu;
+    private boolean powerPressed;
+    private boolean gestureDone;   // меню уже открыто, остаток жеста не нужен
+    private boolean waitingMenu;
+    private ValueAnimator powerSizeAnimator;
+    private ValueAnimator powerAlphaAnimator;
+    private ValueAnimator hiddenAnimator;
+
     ControlCenterView(Context context, Host host) {
         super(context);
         this.host = host;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        status = new StatusReader(context);
+        status.read(painter);
+    }
 
-        TelephonyManager phone = context.getSystemService(TelephonyManager.class);
-        String name = phone == null ? "" : phone.getNetworkOperatorName();
-        painter.carrier = name == null || name.isEmpty() ? "Нет сети" : name;
-        painter.battery = context.getSystemService(BatteryManager.class)
-                .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        post(updateStatus);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(updateStatus);
+        removeCallbacks(powerHeld);
+        super.onDetachedFromWindow();
     }
 
     boolean isClosing() {
@@ -98,6 +127,7 @@ final class ControlCenterView extends View {
     void close() {
         if (closing) return;
         closing = true;
+        releasePower();
         showContent(false);
         expanded = false;
         expandAnimator = run(expandAnimator, painter.expand, 0, OPEN_MS,
@@ -138,6 +168,46 @@ final class ControlCenterView extends View {
                 ControlCenterView::spring, v -> painter.expand = v);
     }
 
+    // ---- кнопка питания ----
+
+    private void pressPower() {
+        powerPressed = true;
+        powerSizeAnimator = run(powerSizeAnimator, painter.powerSize, 1, 260,
+                ControlCenterView::spring, value -> painter.powerSize = value);
+        powerAlphaAnimator = run(powerAlphaAnimator, painter.powerAlpha, 1, 150,
+                new DecelerateInterpolator(), value -> painter.powerAlpha = value);
+        postDelayed(powerHeld, POWER_HOLD_MS);
+    }
+
+    /** Отпустили: круг быстро сжимается и медленно тает. */
+    private void releasePower() {
+        removeCallbacks(powerHeld);
+        if (!powerPressed) return;
+        powerPressed = false;
+        powerSizeAnimator = run(powerSizeAnimator, painter.powerSize, 0, 200,
+                new DecelerateInterpolator(), value -> painter.powerSize = value);
+        powerAlphaAnimator = run(powerAlphaAnimator, painter.powerAlpha, 0, 900,
+                new DecelerateInterpolator(), value -> painter.powerAlpha = value);
+    }
+
+    private void openPowerMenu() {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        gestureDone = true;
+        waitingMenu = true;
+        releasePower();
+        host.onPowerMenu();
+    }
+
+    /** Меню питания забирает фокус: пока оно открыто, прячем плитки под ним. */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!waitingMenu) return;
+        hiddenAnimator = run(hiddenAnimator, painter.hidden, hasFocus ? 0 : 1, 220,
+                new DecelerateInterpolator(), value -> painter.hidden = value);
+        if (hasFocus) waitingMenu = false;
+    }
+
     // ---- жесты внутри центра управления ----
 
     @Override
@@ -150,12 +220,20 @@ final class ControlCenterView extends View {
                 dragging = false;
                 tracker = VelocityTracker.obtain();
                 tracker.addMovement(event);
+                gestureDone = false;
+                if (!expanded && painter.content > 0.9f && Painter.POWER.contains(
+                        (event.getX() - offset()) / scale(), event.getY() / scale())) {
+                    pressPower();
+                }
                 break;
             case MotionEvent.ACTION_MOVE: {
-                if (tracker == null) break;
+                if (tracker == null || gestureDone) break;
                 tracker.addMovement(event);
                 float dy = event.getRawY() - downY;
-                if (!dragging && Math.abs(dy) > slop) dragging = true;
+                if (!dragging && Math.abs(dy) > slop) {
+                    dragging = true;
+                    releasePower(); // это свайп, а не удержание
+                }
                 if (dragging && !expanded) {
                     cancel(openAnimator);
                     cancel(stretchAnimator);
@@ -176,6 +254,8 @@ final class ControlCenterView extends View {
                 tracker.recycle();
                 tracker = null;
                 float fling = 250 * getResources().getDisplayMetrics().density;
+                releasePower();
+                if (gestureDone) break;
                 if (expanded) {
                     if (dragging ? velocity < -fling : !onRow(downX, downY)) setExpanded(false);
                 } else if (dragging) {

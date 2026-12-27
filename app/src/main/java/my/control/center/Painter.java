@@ -41,13 +41,32 @@ final class Painter {
     float expand;  // 0..1: разворот плитки подключений
     float stretch; // дотягивание за крайнее положение
 
+    float hidden;     // 0..1: всё прячется, пока открыто меню питания
+    float powerSize;  // 0..1: круг под кнопкой питания растёт при нажатии
+    float powerAlpha;
+
+    /** Кнопка питания: по этой области ловится удержание. */
+    static final RectF POWER = new RectF(318, 8, 378, 68);
+
+    // строка статуса, значения заполняет StatusReader
+    int[] sims = {};  // уровень сигнала 0..4 для каждой SIM
     String carrier = "";
+    int wifi = -1;    // -1: не подключён, иначе 1..3
     int battery = 100;
+    boolean charging;
+    boolean airplane;
+    boolean location;
+    boolean vpn;
+    boolean silent;
+    boolean alarm;
 
     void draw(Canvas canvas) {
+        if (hidden >= 1) return;
+        begin(canvas, 0, 0, WIDTH, HEIGHT + 100, 1 - hidden);
         drawStatus(canvas);
         if (content > 0) drawTiles(canvas);
         drawConnectivity(canvas);
+        canvas.restore();
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
@@ -56,16 +75,79 @@ final class Painter {
         if (alpha <= 0) return;
         float y = 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
         begin(canvas, 0, y - 20, WIDTH, y + 20, alpha);
-        Icons.draw(canvas, "cell", 50, y, 17, WHITE);
-        text(canvas, carrier, 62, y + 5, 14, WHITE, Paint.Align.LEFT, true);
-        float after = 62 + paint.measureText(carrier);
-        Icons.draw(canvas, "wifi", after + 12, y, 17, WHITE);
-
+        // справа налево: батарея, проценты, значки режимов
+        drawBattery(canvas, y);
         text(canvas, battery + "%", 322, y + 5, 14, WHITE, Paint.Align.RIGHT, true);
-        round(canvas, 327, y - 6, 352, y + 6, 4, 0x66FFFFFF);
-        round(canvas, 328.5f, y - 4.5f, 328.5f + 22 * battery / 100f, y + 4.5f, 2.5f, WHITE);
-        round(canvas, 353, y - 2, 355, y + 2, 1, 0x66FFFFFF);
+        float right = 322 - paint.measureText(battery + "%") - 13;
+        String[] icons = {alarm ? "alarm" : null, silent ? "silent" : null,
+                vpn ? "key" : null, location ? "location" : null};
+        for (String icon : icons) {
+            if (icon == null) continue;
+            Icons.draw(canvas, icon, right, y, 15, WHITE);
+            right -= 18;
+        }
+
+        // слева направо: сигнал (или самолётик), оператор, Wi-Fi
+        float x = 42;
+        if (airplane) {
+            Icons.draw(canvas, "plane", x + 9, y, 18, WHITE);
+            x += 23;
+        } else {
+            for (int level : sims) {
+                drawSignal(canvas, x, y, level);
+                x += 22;
+            }
+            String name = fit(carrier, right - x - (wifi < 0 ? 0 : 24));
+            text(canvas, name, x, y + 5, 14, WHITE, Paint.Align.LEFT, true);
+            if (!name.isEmpty()) x += paint.measureText(name) + 5;
+        }
+        if (wifi >= 0) drawWifi(canvas, x + 12, y);
         canvas.restore();
+    }
+
+    private String fit(String name, float width) {
+        paint.setTextSize(14);
+        if (name.isEmpty() || paint.measureText(name) <= width) return name;
+        int length = name.length();
+        while (length > 0 && paint.measureText(name.substring(0, length) + "…") > width) {
+            length--;
+        }
+        return length == 0 ? "" : name.substring(0, length) + "…";
+    }
+
+    private void drawSignal(Canvas canvas, float x, float y, int level) {
+        for (int i = 0; i < 4; i++) {
+            float left = x + i * 4.6f;
+            round(canvas, left, y + 2 - i * 2.6f, left + 3.2f, y + 6, 1,
+                    i < level ? WHITE : 0x55FFFFFF);
+        }
+    }
+
+    private void drawWifi(Canvas canvas, float cx, float y) {
+        float bottom = y + 6;
+        paint.setColor(WHITE);
+        rect.set(cx - 4.2f, bottom - 4.2f, cx + 4.2f, bottom + 4.2f);
+        canvas.drawArc(rect, 225, 90, true, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.5f);
+        for (int i = 2; i <= 3; i++) {
+            float r = 4 * i - 1;
+            rect.set(cx - r, bottom - r, cx + r, bottom + r);
+            paint.setColor(i <= wifi ? WHITE : 0x55FFFFFF);
+            canvas.drawArc(rect, 225, 90, false, paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawBattery(Canvas canvas, float y) {
+        round(canvas, 327, y - 6, 352, y + 6, 4, 0x66FFFFFF);
+        round(canvas, 328.5f, y - 4.5f, 328.5f + 22 * battery / 100f, y + 4.5f, 2.5f,
+                charging ? GREEN : WHITE);
+        round(canvas, 353, y - 2, 355, y + 2, 1, 0x66FFFFFF);
+        if (charging) {
+            Icons.draw(canvas, "bolt", 339.5f, y, 17, 0x66000000);
+            Icons.draw(canvas, "bolt", 339.5f, y, 14, WHITE);
+        }
     }
 
     private void drawTiles(Canvas canvas) {
@@ -74,7 +156,10 @@ final class Painter {
         if (corner > 0) {
             begin(canvas, 0, 0, WIDTH, 70, corner);
             Icons.draw(canvas, "plus", 45, 38, 22, WHITE);
-            Icons.draw(canvas, "power", 348, 38, 20, WHITE);
+            if (powerAlpha > 0) {
+                circle(canvas, 348, 38, 14 + 10 * powerSize, fade(0xB0000000, powerAlpha));
+            }
+            Icons.draw(canvas, "power", 348, 38, 20 + 8 * powerSize, WHITE);
             canvas.restore();
         }
 
@@ -117,16 +202,6 @@ final class Painter {
         button(canvas, 2, 7, "remote", TILE, WHITE);
         button(canvas, 3, 7, "mirror", TILE, WHITE);
 
-        // значки страниц справа
-        float side = content * (1 - clamp(expand * 2));
-        if (side > 0) {
-            begin(canvas, 360, 300, WIDTH, 480, side);
-            Icons.draw(canvas, "heart", 376, 328, 15, WHITE);
-            Icons.draw(canvas, "music", 376, 364, 15, 0x66FFFFFF);
-            Icons.draw(canvas, "home", 376, 400, 15, 0x66FFFFFF);
-            Icons.draw(canvas, "antenna", 376, 436, 15, 0x66FFFFFF);
-            canvas.restore();
-        }
     }
 
     // ---- плитка подключений ----

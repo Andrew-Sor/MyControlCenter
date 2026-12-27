@@ -127,6 +127,18 @@ final class ControlCenterDialog extends Dialog implements ControlCenterView.Host
         }
     }
 
+    /** То же меню, что и при удержании кнопки на корпусе. */
+    @Override
+    public void onPowerMenu() {
+        try {
+            Class<?> global = XposedHelpers.findClass("android.view.WindowManagerGlobal", null);
+            Object windows = XposedHelpers.callStaticMethod(global, "getWindowManagerService");
+            XposedHelpers.callMethod(windows, "showGlobalActions");
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+    }
+
     @Override
     public void onClosed() {
         if (isShowing()) dismiss();
