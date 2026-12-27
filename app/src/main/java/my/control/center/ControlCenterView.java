@@ -43,6 +43,8 @@ final class ControlCenterView extends View {
     private ValueAnimator stretchAnimator;
     private float contentTarget;
     private boolean expanded;
+    private boolean vpnPanel; // развёрнут список VPN, а не подключения
+    private final VpnApps vpnApps;
     private boolean closing;
 
     private float downX;
@@ -85,6 +87,7 @@ final class ControlCenterView extends View {
         status = new StatusReader(context);
         toggles = new Toggles(context);
         sliders = new Sliders(context);
+        vpnApps = new VpnApps(context);
         refresh();
     }
 
@@ -158,8 +161,9 @@ final class ControlCenterView extends View {
         releasePower();
         showContent(false);
         expanded = false;
-        expandAnimator = run(expandAnimator, painter.expand, 0, OPEN_MS,
-                new DecelerateInterpolator(2), value -> painter.expand = value);
+        float panel = vpnPanel ? painter.vpnExpand : painter.expand;
+        expandAnimator = run(expandAnimator, panel, 0, OPEN_MS,
+                new DecelerateInterpolator(2), this::setPanel);
         stretchAnimator = run(stretchAnimator, painter.stretch, 0, OPEN_MS,
                 new DecelerateInterpolator(), value -> painter.stretch = value);
         openAnimator = run(openAnimator, painter.open, 0, OPEN_MS, new DecelerateInterpolator(),
@@ -192,8 +196,23 @@ final class ControlCenterView extends View {
 
     private void setExpanded(boolean value) {
         expanded = value;
-        expandAnimator = run(expandAnimator, painter.expand, value ? 1 : 0, EXPAND_MS,
-                ControlCenterView::spring, v -> painter.expand = v);
+        expandAnimator = run(expandAnimator, vpnPanel ? painter.vpnExpand : painter.expand,
+                value ? 1 : 0, EXPAND_MS, ControlCenterView::spring, this::setPanel);
+    }
+
+    private void setPanel(float value) {
+        if (vpnPanel) painter.vpnExpand = value;
+        else painter.expand = value;
+    }
+
+    private void openPanel(boolean vpn) {
+        // прошлая плитка могла не успеть свернуться
+        cancel(expandAnimator);
+        painter.expand = 0;
+        painter.vpnExpand = 0;
+        vpnPanel = vpn;
+        if (vpn) vpnApps.load(painter);
+        setExpanded(true);
     }
 
     // ---- кнопка питания ----
@@ -320,12 +339,19 @@ final class ControlCenterView extends View {
                 if (openMenu) {
                     host.onPowerMenu();
                 } else if (expanded) {
-                    int row = Painter.rowAt(toX(event.getX()), toY(event.getY()));
+                    int row = Painter.rowAt(toX(event.getX()), toY(event.getY()),
+                            vpnPanel ? painter.vpnRows() : Painter.AIRPLANE + 1);
                     if (dragging) {
                         if (velocity < -fling) setExpanded(false);
                     } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                        if (row >= 0) toggle(row);
-                        else setExpanded(false);
+                        if (row < 0) {
+                            setExpanded(false);
+                        } else if (vpnPanel) {
+                            vpnApps.open(row);
+                            close();
+                        } else {
+                            toggle(row);
+                        }
                     }
                 } else if (dragging) {
                     if (velocity < -fling || painter.open < 0.7f) close();
@@ -344,11 +370,21 @@ final class ControlCenterView extends View {
     private void tap(float px, float py) {
         float x = toX(px);
         float y = toY(py);
-        int icon = painter.content > 0.9f ? Painter.iconAt(x, y) : -1;
+        if (painter.content <= 0.9f) return;
+        int icon = Painter.iconAt(x, y);
         if (icon >= 0) {
             toggle(icon);
         } else if (Painter.CLUSTER.contains(x, y)) {
-            setExpanded(true);
+            openPanel(false);
+        } else if (Painter.onButton(x, y, 0, 2)) {
+            if (painter.vpn) toggle(Painter.VPN);
+            else openPanel(true);
+        } else if (Painter.onButton(x, y, 1, 2)) {
+            toggle(Painter.DND);
+        } else if (Painter.onButton(x, y, 3, 4)) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            toggles.nextRinger(painter);
+            invalidate();
         } else if (y > 640) {
             close(); // нажатие по пустому месту внизу
         }
@@ -381,7 +417,7 @@ final class ControlCenterView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        float dim = SCRIM * painter.open + EXPANDED_SCRIM * Painter.clamp(painter.expand);
+        float dim = SCRIM * painter.open + EXPANDED_SCRIM * Painter.clamp(painter.unfolded());
         canvas.drawColor(Math.round(255 * dim) << 24);
         canvas.save();
         canvas.translate(offset(), 0);

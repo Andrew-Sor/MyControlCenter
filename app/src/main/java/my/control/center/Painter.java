@@ -6,6 +6,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -56,13 +57,19 @@ final class Painter {
     float open;    // 0..1: насколько вытянута шторка
     float content; // 0..1: появление плиток
     float expand;  // 0..1: разворот плитки подключений
+    float vpnExpand; // 0..1: разворот плитки VPN
     float stretch; // дотягивание за крайнее положение
+
+    String[] vpnNames = {};
+    Drawable[] vpnIcons = {};
 
     float powerSize;  // 0..1: круг под кнопкой питания растёт при нажатии
     float powerAlpha;
 
     // переключатели в плитке подключений, в порядке показа
     static final int WIFI = 0, DATA = 1, BLUETOOTH = 2, GPS = 3, HOTSPOT = 4, AIRPLANE = 5;
+    static final int VPN = 6, DND = 7; // отдельные плитки
+    static final int MAX_APPS = 7;
     private static final float ROW_TOP = 180;   // первая строка развёрнутой плитки
     private static final float ROW_STEP = 80;
 
@@ -92,11 +99,17 @@ final class Painter {
         drawStatus(canvas);
         if (content > 0) drawTiles(canvas);
         drawConnectivity(canvas);
+        drawVpnPanel(canvas);
+    }
+
+    /** Насколько развёрнута любая из плиток: остальное в это время прячется. */
+    float unfolded() {
+        return Math.max(expand, vpnExpand);
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
     private void drawStatus(Canvas canvas) {
-        float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(expand * 2));
+        float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(unfolded() * 2));
         if (alpha <= 0) return;
         float y = 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
         begin(canvas, 0, y - 20, WIDTH, y + 20, alpha);
@@ -123,7 +136,7 @@ final class Painter {
                 x += 22;
             }
             // название оператора занимает только то место, что осталось от значков
-            String name = fit(carrier, end - x - taken - 5);
+            String name = fit(carrier, end - x - taken - 5, 14);
             text(canvas, name, x, y + 5, 14, WHITE, Paint.Align.LEFT, true);
             if (!name.isEmpty()) x += paint.measureText(name) + 5;
         }
@@ -139,8 +152,8 @@ final class Painter {
         canvas.restore();
     }
 
-    private String fit(String name, float width) {
-        paint.setTextSize(14);
+    private String fit(String name, float width, float size) {
+        paint.setTextSize(size);
         if (name.isEmpty() || paint.measureText(name) <= width) return name;
         int length = name.length();
         while (length > 0 && paint.measureText(name.substring(0, length) + "…") > width) {
@@ -186,7 +199,7 @@ final class Painter {
 
     private void drawTiles(Canvas canvas) {
         // «+» и выключение
-        float corner = content * (1 - clamp(expand * 2));
+        float corner = content * (1 - clamp(unfolded() * 2));
         if (corner > 0) {
             begin(canvas, 0, 0, WIDTH, 70, corner);
             Icons.draw(canvas, "plus", 45, 38, 22, WHITE);
@@ -255,7 +268,9 @@ final class Painter {
             case BLUETOOTH: return bluetooth;
             case GPS: return location;
             case HOTSPOT: return hotspot;
-            default: return airplane;
+            case AIRPLANE: return airplane;
+            case VPN: return vpn;
+            default: return dnd;
         }
     }
 
@@ -266,7 +281,9 @@ final class Painter {
             case BLUETOOTH: bluetooth = on; break;
             case GPS: location = on; break;
             case HOTSPOT: hotspot = on; break;
-            default: airplane = on; break;
+            case AIRPLANE: airplane = on; break;
+            case VPN: vpn = on; break;
+            default: dnd = on; break;
         }
     }
 
@@ -278,12 +295,18 @@ final class Painter {
         return -1;
     }
 
+    /** Маленькая кнопка в этой клетке сетки под пальцем? */
+    static boolean onButton(float x, float y, int column, int row) {
+        return Math.hypot(x - x(column) - CELL / 2, y - TOP - row * STEP - CELL / 2)
+                <= CELL / 2;
+    }
+
     /** Строка развёрнутой плитки под пальцем или -1. */
-    static int rowAt(float x, float y) {
+    static int rowAt(float x, float y, int rows) {
         float inside = y - ROW_TOP;
         if (x < LEFT || x > LEFT + 317 || inside < 0 || inside % ROW_STEP > CELL) return -1;
         int row = (int) (inside / ROW_STEP);
-        return row < NAMES.length ? row : -1;
+        return row < rows ? row : -1;
     }
 
     private String subtitle(int item) {
@@ -298,7 +321,7 @@ final class Painter {
      */
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
-        float alpha = rowAlpha(0);
+        float alpha = rowAlpha(0) * (1 - clamp(vpnExpand * 1.6f));
         if (alpha <= 0) return;
 
         canvas.save();
@@ -341,6 +364,61 @@ final class Painter {
         canvas.restore();
     }
 
+    // ---- список VPN ----
+
+    int vpnRows() {
+        return Math.max(vpnNames.length, 1); // без приложений одна строка-подсказка
+    }
+
+    /** Плитка VPN разворачивается в список приложений, как подключения. */
+    private void drawVpnPanel(Canvas canvas) {
+        float e = vpnExpand;
+        if (e <= 0) return;
+        int count = vpnRows();
+        float top = TOP + 2 * STEP;
+        float split = clamp(e * 1.6f - 0.6f); // общий фон распадается на строки
+
+        begin(canvas, 0, 0, WIDTH, HEIGHT, clamp(e * 4));
+        rect.set(LEFT, lerp(top, ROW_TOP, e), lerp(LEFT + CELL, LEFT + 317, e),
+                lerp(top + CELL, ROW_TOP + count * ROW_STEP - 12, e));
+        paint.setColor(fade(TILE, 1 - split));
+        canvas.drawRoundRect(rect, lerp(34, 32, e), lerp(34, 32, e), paint);
+
+        float label = clamp(e * 2.5f - 1.3f);
+        if (label > 0) {
+            text(canvas, "Подключиться к…", WIDTH / 2, ROW_TOP - 22, 17, fade(WHITE, label),
+                    Paint.Align.CENTER, true);
+        }
+        for (int i = 0; i < count; i++) {
+            float rowTop = ROW_TOP + i * ROW_STEP;
+            rect.set(LEFT, lerp(top, rowTop, e), lerp(LEFT + CELL, LEFT + 317, e),
+                    lerp(top + CELL, rowTop + CELL, e));
+            paint.setColor(fade(TILE, split));
+            canvas.drawRoundRect(rect, lerp(34, 30, e), lerp(34, 30, e), paint);
+
+            float cx = lerp(LEFT + CELL / 2, LEFT + 36, e);
+            float cy = lerp(top + CELL / 2, rowTop + 34, e);
+            if (i < vpnIcons.length) {
+                canvas.save();
+                canvas.translate(cx - 22, cy - 22);
+                canvas.scale(44 / 144f, 44 / 144f);
+                vpnIcons[i].setBounds(0, 0, 144, 144);
+                vpnIcons[i].draw(canvas);
+                canvas.restore();
+            } else {
+                circle(canvas, cx, cy, 22, OFF);
+                Icons.draw(canvas, "key", cx, cy, 24, WHITE);
+            }
+            if (label > 0) {
+                String name = i < vpnNames.length ? vpnNames[i] : "Настройки VPN";
+                paint.setTextSize(15);
+                text(canvas, fit(name, 240, 15), cx + 34, cy + 5, 15, fade(WHITE, label),
+                        Paint.Align.LEFT, true);
+            }
+        }
+        canvas.restore();
+    }
+
     // ---- общие элементы ----
 
     private static float x(int column) {
@@ -362,13 +440,13 @@ final class Painter {
     /** Фон плитки. Если вернулось true, после содержимого нужно вызвать end(). */
     private boolean tile(Canvas canvas, int column, int row, int width, int height,
             float radius, int color) {
-        float alpha = rowAlpha(row) * (1 - clamp(expand * 1.6f));
+        float alpha = rowAlpha(row) * (1 - clamp(unfolded() * 1.6f));
         if (alpha <= 0) return false;
         float left = x(column), top = TOP + row * STEP;
         float right = left + width * STEP - 15, bottom = top + height * STEP - 15;
         canvas.save();
         // при развороте подключений остальное отступает назад
-        float back = 1 - 0.08f * clamp(expand);
+        float back = 1 - 0.08f * clamp(unfolded());
         canvas.scale(back, back, WIDTH / 2, HEIGHT / 2);
         appear(canvas, rowAlpha(row), row);
         begin(canvas, left, top, right, bottom, alpha);

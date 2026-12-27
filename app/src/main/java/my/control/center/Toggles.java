@@ -1,9 +1,11 @@
 package my.control.center;
 
+import android.app.NotificationManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.location.LocationManager;
+import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiManager;
 import android.os.Process;
@@ -16,7 +18,7 @@ import java.lang.reflect.Proxy;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
-/** Переключатели подключений. Всё через системные службы, без root. */
+/** Переключатели плиток. Всё через системные службы, без root. */
 final class Toggles {
 
     // сколько показываем нажатое состояние, пока система переключается
@@ -24,8 +26,8 @@ final class Toggles {
     private static final int TETHERING_WIFI = 0;
 
     private final Context context;
-    private final boolean[] wanted = new boolean[6];
-    private final long[] until = new long[6];
+    private final boolean[] wanted = new boolean[8];
+    private final long[] until = new long[8];
 
     Toggles(Context context) {
         this.context = context;
@@ -80,11 +82,53 @@ final class Toggles {
             case Painter.HOTSPOT:
                 setHotspot(on);
                 break;
-            default:
+            case Painter.AIRPLANE:
                 XposedHelpers.callMethod(context.getSystemService(ConnectivityManager.class),
                         "setAirplaneMode", on);
                 break;
+            case Painter.VPN:
+                disconnectVpn(); // включается только из самого приложения
+                break;
+            case Painter.DND:
+                context.getSystemService(NotificationManager.class).setInterruptionFilter(on
+                        ? NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        : NotificationManager.INTERRUPTION_FILTER_ALL);
+                break;
+            default:
+                break;
         }
+    }
+
+    /**
+     * Звук → вибрация → без звука → звук. «Внутренний» режим, как у штатной панели
+     * громкости: обычный setRingerMode при «без звука» включил бы ещё и «Не беспокоить».
+     */
+    void nextRinger(Painter painter) {
+        int next = painter.ringer == AudioManager.RINGER_MODE_NORMAL
+                ? AudioManager.RINGER_MODE_VIBRATE
+                : painter.ringer == AudioManager.RINGER_MODE_VIBRATE
+                ? AudioManager.RINGER_MODE_SILENT : AudioManager.RINGER_MODE_NORMAL;
+        try {
+            XposedHelpers.callMethod(context.getSystemService(AudioManager.class),
+                    "setRingerModeInternal", next);
+            painter.ringer = next;
+            painter.silent = next != AudioManager.RINGER_MODE_NORMAL;
+        } catch (Throwable t) {
+            XposedBridge.log("MyControlCenter: ringer failed");
+            XposedBridge.log(t);
+        }
+    }
+
+    /** Так же отключает VPN сам SystemUI: «передаёт» его пустому встроенному профилю. */
+    private void disconnectVpn() {
+        Object manager = context.getSystemService("vpn_management");
+        int user = Process.myUid() / 100000;
+        Object config = XposedHelpers.callMethod(manager, "getVpnConfig", user);
+        if (config == null) return;
+        String legacy = "[Legacy VPN]";
+        String current = XposedHelpers.getBooleanField(config, "legacy")
+                ? legacy : (String) XposedHelpers.getObjectField(config, "user");
+        XposedHelpers.callMethod(manager, "prepareVpn", current, legacy, user);
     }
 
     /** TetheringManager скрыт из SDK, поэтому всё через отражение, как делает SystemUI. */
