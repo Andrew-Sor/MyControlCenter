@@ -15,6 +15,7 @@ import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.telephony.SignalStrength;
 import android.telephony.SubscriptionInfo;
@@ -38,6 +39,8 @@ final class StatusReader {
     void read(Painter out) {
         // каждый блок отдельно: сбой одного значка не должен ломать остальные
         safely(() -> readSims(out));
+        safely(() -> out.saver =
+                context.getSystemService(PowerManager.class).isPowerSaveMode());
         safely(() -> {
             TelephonyManager phone = context.getSystemService(TelephonyManager.class);
             out.dataOn = phone.createForSubscriptionId(

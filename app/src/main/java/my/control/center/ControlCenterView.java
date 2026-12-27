@@ -7,6 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
+import android.hardware.camera2.CameraManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -14,6 +17,8 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.animation.DecelerateInterpolator;
+
+import de.robv.android.xposed.XposedBridge;
 
 /** Анимации и жесты. Само рисование в Painter. */
 final class ControlCenterView extends View {
@@ -32,6 +37,8 @@ final class ControlCenterView extends View {
     private static final int EXPAND_MS = 450;
     private static final int POWER_HOLD_MS = 500; // сколько держать, чтобы сработало
     private static final int STATUS_MS = 1000; // как часто обновлять строку статуса
+    private static final String CALCULATOR = "com.sadellie.unitto";
+    private static final int SCREENSHOT_DELAY_MS = 200; // чтобы окно и размытие успели уйти
 
     private final Painter painter = new Painter();
     private final Host host;
@@ -56,6 +63,18 @@ final class ControlCenterView extends View {
     private final Toggles toggles;
     private final Sliders sliders;
     private float sliderStart;
+    private Runnable afterClose; // выполнить, когда центр управления уже скрыт
+    private String torchId;
+
+    // состояние фонарика приходит сразу после подписки и при каждом изменении
+    private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
+        @Override
+        public void onTorchModeChanged(String cameraId, boolean enabled) {
+            if (!cameraId.equals(torchId)) return;
+            painter.torch = enabled;
+            invalidate();
+        }
+    };
 
     // кнопки громкости на корпусе двигают ползунок сразу, не дожидаясь опроса
     private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
@@ -88,6 +107,7 @@ final class ControlCenterView extends View {
         toggles = new Toggles(context);
         sliders = new Sliders(context);
         vpnApps = new VpnApps(context);
+        torchId = toggles.torchCamera();
         refresh();
     }
 
@@ -102,6 +122,8 @@ final class ControlCenterView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(updateStatus);
+        getContext().getSystemService(CameraManager.class)
+                .registerTorchCallback(torchCallback, getHandler());
         getContext().registerReceiver(volumeReceiver,
                 new IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
                 Context.RECEIVER_EXPORTED);
@@ -112,6 +134,7 @@ final class ControlCenterView extends View {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
         releaseSlider();
+        getContext().getSystemService(CameraManager.class).unregisterTorchCallback(torchCallback);
         getContext().unregisterReceiver(volumeReceiver);
         super.onDetachedFromWindow();
     }
@@ -169,8 +192,17 @@ final class ControlCenterView extends View {
         openAnimator = run(openAnimator, painter.open, 0, OPEN_MS, new DecelerateInterpolator(),
                 value -> {
                     setOpen(value);
-                    if (value == 0) post(host::onClosed);
+                    if (value == 0) post(this::finishClose);
                 });
+    }
+
+    private void finishClose() {
+        if (afterClose != null) {
+            // окна уже не будет, поэтому не через View.postDelayed
+            new Handler(Looper.getMainLooper()).postDelayed(afterClose, SCREENSHOT_DELAY_MS);
+            afterClose = null;
+        }
+        host.onClosed();
     }
 
     /** «Назад»: сначала сворачиваем плитку, потом закрываем всё. */
@@ -381,6 +413,16 @@ final class ControlCenterView extends View {
             else openPanel(true);
         } else if (Painter.onButton(x, y, 1, 2)) {
             toggle(Painter.DND);
+        } else if (Painter.onButton(x, y, 2, 4)) {
+            toggle(Painter.TORCH);
+        } else if (Painter.onButton(x, y, 0, 5)) {
+            openCalculator();
+        } else if (Painter.onButton(x, y, 1, 5)) {
+            toggle(Painter.SAVER);
+        } else if (Painter.onButton(x, y, 2, 5)) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            afterClose = toggles::screenshot;
+            close();
         } else if (Painter.onButton(x, y, 3, 4)) {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             toggles.nextRinger(painter);
@@ -388,6 +430,16 @@ final class ControlCenterView extends View {
         } else if (y > 640) {
             close(); // нажатие по пустому месту внизу
         }
+    }
+
+    private void openCalculator() {
+        Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(CALCULATOR);
+        if (intent == null) {
+            XposedBridge.log("MyControlCenter: " + CALCULATOR + " is not installed");
+            return;
+        }
+        getContext().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        close();
     }
 
     private void toggle(int item) {

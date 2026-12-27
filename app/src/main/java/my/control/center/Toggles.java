@@ -4,14 +4,22 @@ import android.app.NotificationManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.input.InputManager;
 import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiManager;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 
 import java.lang.reflect.Proxy;
 
@@ -26,8 +34,8 @@ final class Toggles {
     private static final int TETHERING_WIFI = 0;
 
     private final Context context;
-    private final boolean[] wanted = new boolean[8];
-    private final long[] until = new long[8];
+    private final boolean[] wanted = new boolean[10];
+    private final long[] until = new long[10];
 
     Toggles(Context context) {
         this.context = context;
@@ -94,8 +102,60 @@ final class Toggles {
                         ? NotificationManager.INTERRUPTION_FILTER_PRIORITY
                         : NotificationManager.INTERRUPTION_FILTER_ALL);
                 break;
+            case Painter.TORCH:
+                try {
+                    context.getSystemService(CameraManager.class).setTorchMode(torchCamera(), on);
+                } catch (CameraAccessException e) {
+                    throw new IllegalStateException(e); // камера занята
+                }
+                break;
+            case Painter.SAVER:
+                // во время зарядки система отказывается включать режим
+                if (!(boolean) XposedHelpers.callMethod(
+                        context.getSystemService(PowerManager.class),
+                        "setPowerSaveModeEnabled", on)) {
+                    throw new IllegalStateException("power save mode rejected");
+                }
+                break;
             default:
                 break;
+        }
+    }
+
+    /** Камера со вспышкой, по возможности задняя; null, если вспышки нет. */
+    String torchCamera() {
+        CameraManager cameras = context.getSystemService(CameraManager.class);
+        String found = null;
+        try {
+            for (String id : cameras.getCameraIdList()) {
+                CameraCharacteristics info = cameras.getCameraCharacteristics(id);
+                if (!Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                    continue;
+                }
+                Integer facing = info.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) return id;
+                if (found == null) found = id;
+            }
+        } catch (CameraAccessException e) {
+            XposedBridge.log(e);
+        }
+        return found;
+    }
+
+    /** Нажатие клавиши PrintScreen: система снимает экран так же, как кнопками на корпусе. */
+    void screenshot() {
+        try {
+            InputManager input = context.getSystemService(InputManager.class);
+            long now = SystemClock.uptimeMillis();
+            for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                KeyEvent key = new KeyEvent(now, now, action, KeyEvent.KEYCODE_SYSRQ, 0, 0,
+                        KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM,
+                        InputDevice.SOURCE_KEYBOARD);
+                XposedHelpers.callMethod(input, "injectInputEvent", key, 0);
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("MyControlCenter: screenshot failed");
+            XposedBridge.log(t);
         }
     }
 

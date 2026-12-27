@@ -68,7 +68,7 @@ final class Painter {
 
     // переключатели в плитке подключений, в порядке показа
     static final int WIFI = 0, DATA = 1, BLUETOOTH = 2, GPS = 3, HOTSPOT = 4, AIRPLANE = 5;
-    static final int VPN = 6, DND = 7; // отдельные плитки
+    static final int VPN = 6, DND = 7, TORCH = 8, SAVER = 9; // отдельные плитки
     static final int MAX_APPS = 7;
     private static final float ROW_TOP = 180;   // первая строка развёрнутой плитки
     private static final float ROW_STEP = 80;
@@ -92,6 +92,8 @@ final class Painter {
     boolean bluetooth;
     boolean hotspot;
     boolean dnd;
+    boolean torch;
+    boolean saver;    // энергосбережение
     boolean silent;
     boolean alarm;
 
@@ -234,13 +236,13 @@ final class Painter {
         // под плеером
         slider(canvas, BRIGHTNESS);
         slider(canvas, VOLUME);
-        button(canvas, 2, 4, "torch", TILE, WHITE);
+        button(canvas, 2, 4, "torch", torch ? LIGHT : TILE, torch ? BLUE : WHITE);
         button(canvas, 3, 4, ringer == 0 ? "silent" : ringer == 1 ? "vibration" : "bell",
                 ringer == 2 ? TILE : LIGHT, ringer == 2 ? WHITE : RED);
 
         // нижний ряд
         button(canvas, 0, 5, "calc", TILE, WHITE);
-        button(canvas, 1, 5, "saver", TILE, WHITE);
+        button(canvas, 1, 5, "saver", saver ? LIGHT : TILE, saver ? 0xFFFFA000 : WHITE);
         button(canvas, 2, 5, "screenshot", TILE, WHITE);
         button(canvas, 3, 5, "record", TILE, WHITE);
     }
@@ -270,7 +272,9 @@ final class Painter {
             case HOTSPOT: return hotspot;
             case AIRPLANE: return airplane;
             case VPN: return vpn;
-            default: return dnd;
+            case DND: return dnd;
+            case TORCH: return torch;
+            default: return saver;
         }
     }
 
@@ -283,7 +287,9 @@ final class Painter {
             case HOTSPOT: hotspot = on; break;
             case AIRPLANE: airplane = on; break;
             case VPN: vpn = on; break;
-            default: dnd = on; break;
+            case DND: dnd = on; break;
+            case TORCH: torch = on; break;
+            default: saver = on; break;
         }
     }
 
