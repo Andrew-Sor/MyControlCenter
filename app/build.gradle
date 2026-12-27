@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'my.power.menu'
+    namespace 'my.control.center'
     compileSdk 34
 
     defaultConfig {
-        applicationId 'my.power.menu'
+        applicationId 'my.control.center'
         minSdk 33
         targetSdk 34
         versionCode 1
