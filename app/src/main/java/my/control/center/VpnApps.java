@@ -63,7 +63,7 @@ final class VpnApps {
             Intent intent = row < packages.size()
                     ? context.getPackageManager().getLaunchIntentForPackage(packages.get(row))
                     : new Intent(Settings.ACTION_VPN_SETTINGS);
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            SystemActions.launch(context, intent);
         } catch (Throwable t) {
             XposedBridge.log(t);
         }

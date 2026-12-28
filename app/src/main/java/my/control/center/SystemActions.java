@@ -1,6 +1,7 @@
 package my.control.center;
 
 import android.app.Dialog;
+import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
@@ -26,6 +27,7 @@ final class SystemActions {
     // плитки приложений, добавленные в системную шторку: пакет -> плитка SystemUI
     private static final Map<String, Object> tiles = new HashMap<>();
     private static Object recording; // RecordingController
+    private static Object activityStarter;
 
     /** Ставится при загрузке SystemUI, пока плитки и контроллер ещё не созданы. */
     static void hook(ClassLoader loader) {
@@ -49,6 +51,18 @@ final class SystemActions {
         }
         try {
             XposedBridge.hookAllConstructors(XposedHelpers.findClass(
+                    "com.android.systemui.statusbar.phone.ActivityStarterImpl", loader),
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            activityStarter = param.thisObject;
+                        }
+                    });
+        } catch (Throwable t) {
+            log("activity starter hook failed", t);
+        }
+        try {
+            XposedBridge.hookAllConstructors(XposedHelpers.findClass(
                     "com.android.systemui.screenrecord.RecordingController", loader),
                     new XC_MethodHook() {
                         @Override
@@ -59,6 +73,22 @@ final class SystemActions {
         } catch (Throwable t) {
             log("recording hook failed", t);
         }
+    }
+
+    /** Открывает приложение; на экране блокировки сначала просит разблокировать. */
+    static void launch(Context context, Intent intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        if (keyguard.isKeyguardLocked() && activityStarter != null) {
+            try {
+                XposedHelpers.callMethod(activityStarter,
+                        "postStartActivityDismissingKeyguard", intent, 0);
+                return;
+            } catch (Throwable t) {
+                log("unlock launch failed", t);
+            }
+        }
+        context.startActivity(intent);
     }
 
     private static String packageOf(Object tile) {
@@ -79,7 +109,7 @@ final class SystemActions {
             XposedBridge.log(TAG + "shazam tile not found, add it to the system shade");
         }
         Intent intent = context.getPackageManager().getLaunchIntentForPackage(SHAZAM);
-        if (intent != null) context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        if (intent != null) launch(context, intent);
     }
 
     private static void click(Object tile) {

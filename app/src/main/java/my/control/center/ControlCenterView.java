@@ -648,7 +648,7 @@ final class ControlCenterView extends View {
             XposedBridge.log("MyControlCenter: " + CALCULATOR + " is not installed");
             return;
         }
-        getContext().startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SystemActions.launch(getContext(), intent);
         close();
     }
 
