@@ -95,8 +95,25 @@ final class SystemActions {
         return ((ComponentName) XposedHelpers.getObjectField(tile, "mComponent")).getPackageName();
     }
 
-    /** Нажимает настоящую плитку Shazam; если её нет в шторке, просто открывает приложение. */
+    /** С экрана блокировки сначала разблокируем: иначе нажатие плитки теряется. */
     static void shazam(Context context) {
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        if (keyguard.isKeyguardLocked() && activityStarter != null) {
+            try {
+                Runnable press = () -> new Handler(Looper.getMainLooper())
+                        .postDelayed(() -> pressShazam(context), 400);
+                XposedHelpers.callMethod(activityStarter, "executeRunnableDismissingKeyguard",
+                        press, null, true, false, false);
+                return;
+            } catch (Throwable t) {
+                log("unlock for shazam failed", t);
+            }
+        }
+        pressShazam(context);
+    }
+
+    /** Нажимает настоящую плитку Shazam; если её нет в шторке, просто открывает приложение. */
+    private static void pressShazam(Context context) {
         Object tile = tiles.get(SHAZAM);
         if (tile != null) {
             try {

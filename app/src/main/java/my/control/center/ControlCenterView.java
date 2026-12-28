@@ -71,9 +71,11 @@ final class ControlCenterView extends View {
     private float contentTarget;
     private boolean expanded;
     // что сейчас развёрнуто
-    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2;
+    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3;
     private int panel = CONNECTIVITY;
     private final VpnApps vpnApps;
+    private final Outputs outputs;
+    private final Media media;
     private boolean closing;
 
     private float downX;
@@ -118,6 +120,8 @@ final class ControlCenterView extends View {
         toggles = new Toggles(context);
         sliders = new Sliders(context);
         vpnApps = new VpnApps(context);
+        outputs = new Outputs(context);
+        media = new Media(context, painter, this::invalidate);
         Torch.watch(context, toggles.torchCamera());
         refresh();
     }
@@ -125,6 +129,8 @@ final class ControlCenterView extends View {
     private void refresh() {
         status.read(painter);
         painter.torch = Torch.on;
+        // наушники могли подключить, пока список открыт
+        if (panel == OUTPUTS && painter.vpnExpand > 0) outputs.load(painter);
         painter.recording = SystemActions.isRecording();
         toggles.apply(painter); // только что нажатое не должно мигать обратно
         sliders.read(painter);
@@ -135,6 +141,7 @@ final class ControlCenterView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(updateStatus);
+        media.start();
         getContext().getSystemService(DisplayManager.class)
                 .registerDisplayListener(rotationListener, null);
         Torch.listener = () -> {
@@ -150,6 +157,7 @@ final class ControlCenterView extends View {
     protected void onDetachedFromWindow() {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
+        media.stop();
         releaseSlider();
         Torch.listener = null;
         getContext().getSystemService(DisplayManager.class)
@@ -377,12 +385,12 @@ final class ControlCenterView extends View {
     }
 
     private float panelValue() {
-        return panel == VPN_LIST ? painter.vpnExpand
+        return panel == VPN_LIST || panel == OUTPUTS ? painter.vpnExpand
                 : panel == RECORD ? painter.recExpand : painter.expand;
     }
 
     private void setPanel(float value) {
-        if (panel == VPN_LIST) painter.vpnExpand = value;
+        if (panel == VPN_LIST || panel == OUTPUTS) painter.vpnExpand = value;
         else if (panel == RECORD) painter.recExpand = value;
         else painter.expand = value;
     }
@@ -394,7 +402,9 @@ final class ControlCenterView extends View {
         painter.vpnExpand = 0;
         painter.recExpand = 0;
         panel = which;
+        if (which == VPN_LIST || which == OUTPUTS) painter.listIsOutputs = which == OUTPUTS;
         if (which == VPN_LIST) vpnApps.load(painter);
+        if (which == OUTPUTS) outputs.load(painter);
         if (which == RECORD) Recorder.load(getContext(), painter);
         setExpanded(true);
     }
@@ -533,7 +543,8 @@ final class ControlCenterView extends View {
                     float x = at[0];
                     float y = at[1];
                     int row = Painter.rowAt(x, y,
-                            panel == VPN_LIST ? painter.vpnRows() : Painter.AIRPLANE + 1);
+                            panel == VPN_LIST || panel == OUTPUTS
+                                    ? painter.vpnRows() : Painter.AIRPLANE + 1);
                     if (dragging) {
                         if (velocity < -fling) setExpanded(false);
                     } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
@@ -541,6 +552,11 @@ final class ControlCenterView extends View {
                             tapRecord(x, y);
                         } else if (row < 0) {
                             setExpanded(false);
+                        } else if (panel == OUTPUTS) {
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            outputs.select(row);
+                            painter.listSelected = row;
+                            invalidate();
                         } else if (panel == VPN_LIST) {
                             vpnApps.open(row);
                             close();
@@ -572,6 +588,8 @@ final class ControlCenterView extends View {
             toggle(icon);
         } else if (Painter.CLUSTER.contains(x, y)) {
             openPanel(CONNECTIVITY);
+        } else if (Painter.playerAt(x, y) >= 0) {
+            player(Painter.playerAt(x, y));
         } else if (Painter.onButton(x, y, 0, 2)) {
             if (painter.vpn) toggle(Painter.VPN);
             else openPanel(VPN_LIST);
@@ -639,6 +657,15 @@ final class ControlCenterView extends View {
             painter.recOptions[row] = !painter.recOptions[row];
         }
         Recorder.save(getContext(), painter);
+        invalidate();
+    }
+
+    private void player(int button) {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if (button == Painter.PLAYER_OUTPUT) openPanel(OUTPUTS);
+        else if (button == Painter.PLAYER_PREV) media.previous();
+        else if (button == Painter.PLAYER_NEXT) media.next();
+        else media.playPause();
         invalidate();
     }
 

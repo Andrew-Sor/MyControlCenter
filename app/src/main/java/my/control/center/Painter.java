@@ -1,6 +1,8 @@
 package my.control.center;
 
 import android.graphics.Canvas;
+import android.graphics.Path;
+import android.graphics.Bitmap;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -166,8 +168,12 @@ final class Painter {
     private static final RectF REC_START_AT = new RectF(LEFT, 598, LEFT + 317, 654);
     private static final RectF REC_CANCEL_AT = new RectF(LEFT, 668, LEFT + 317, 724);
 
-    String[] vpnNames = {};
-    Drawable[] vpnIcons = {};
+    // строки списка: приложения VPN или устройства вывода
+    String[] listNames = new String[0];
+    Drawable[] listImages;      // значки приложений
+    String[] listIcons;         // или значки из Icons
+    int listSelected = -1;
+    boolean listIsOutputs;
 
     float powerSize;  // 0..1: круг под кнопкой питания растёт при нажатии
     float powerAlpha;
@@ -342,16 +348,7 @@ final class Painter {
 
         // плеер
         if (tile(canvas, 2, 0, 2, 2, 32, TILE)) {
-            float x = x(2), y = TOP;
-            round(canvas, x + 14, y + 14, x + 64, y + 64, 12, 0x33FFFFFF);
-            Icons.draw(canvas, "music", x + 39, y + 39, 24, GREY);
-            circle(canvas, x + 124, y + 30, 16, OFF);
-            Icons.draw(canvas, "cast", x + 124, y + 30, 17, WHITE);
-            text(canvas, "Не воспроизводится", x + 75.5f, y + 98, 12.5f, GREY,
-                    Paint.Align.CENTER, false);
-            Icons.draw(canvas, "prev", x + 34, y + 124, 30, WHITE);
-            Icons.draw(canvas, "play", x + 76, y + 124, 40, WHITE);
-            Icons.draw(canvas, "next", x + 118, y + 124, 30, WHITE);
+            drawPlayer(canvas, x(2), TOP);
             end(canvas);
         }
 
@@ -512,53 +509,115 @@ final class Painter {
 
     // ---- список VPN ----
 
-    int vpnRows() {
-        return Math.max(vpnNames.length, 1); // без приложений одна строка-подсказка
+    // ---- плеер ----
+
+    String trackTitle, trackArtist; // null: ничего не воспроизводится
+    Bitmap art;
+    boolean playing;
+    static final int PLAYER_OUTPUT = 0, PLAYER_PREV = 1, PLAYER_PLAY = 2, PLAYER_NEXT = 3;
+
+    /** Кнопка плеера под пальцем или -1. */
+    static int playerAt(float x, float y) {
+        float inX = x - x(2), inY = y - TOP;
+        if (Math.hypot(inX - 124, inY - 30) <= 24) return PLAYER_OUTPUT;
+        if (inY < 104 || inY > STEP + CELL || inX < 10 || inX > STEP + CELL - 10) return -1;
+        return inX < 55 ? PLAYER_PREV : inX < 97 ? PLAYER_PLAY : PLAYER_NEXT;
     }
 
-    /** Плитка VPN разворачивается в список приложений, как подключения. */
+    private final Path artShape = new Path();
+    private final android.graphics.Rect artPart = new android.graphics.Rect();
+
+    private void drawPlayer(Canvas canvas, float x, float y) {
+        boolean has = trackTitle != null;
+        rect.set(x + 14, y + 12, x + 66, y + 64);
+        if (art != null) {
+            canvas.save();
+            artShape.reset();
+            artShape.addRoundRect(rect, 10, 10, Path.Direction.CW);
+            canvas.clipPath(artShape);
+            // обрезаем до квадрата по центру
+            int side = Math.min(art.getWidth(), art.getHeight());
+            int left = (art.getWidth() - side) / 2, top = (art.getHeight() - side) / 2;
+            artPart.set(left, top, left + side, top + side);
+            paint.setColor(WHITE);
+            canvas.drawBitmap(art, artPart, rect, paint);
+            canvas.restore();
+        } else {
+            round(canvas, x + 14, y + 12, x + 66, y + 64, 10, 0x33FFFFFF);
+            Icons.draw(canvas, "music", x + 40, y + 38, 24, GREY);
+        }
+        circle(canvas, x + 124, y + 30, 16, OFF);
+        Icons.draw(canvas, "cast", x + 124, y + 30, 17, WHITE);
+        if (has) {
+            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            text(canvas, fit(trackTitle, 123, 13), x + 14, y + 84, 13, WHITE,
+                    Paint.Align.LEFT, true);
+            if (trackArtist != null) {
+                paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                text(canvas, fit(trackArtist, 123, 12), x + 14, y + 100, 12, GREY,
+                        Paint.Align.LEFT, false);
+            }
+        } else {
+            text(canvas, "Не воспроизводится", x + 75.5f, y + 94, 12.5f, GREY,
+                    Paint.Align.CENTER, false);
+        }
+        int color = has ? WHITE : GREY;
+        Icons.draw(canvas, "prev", x + 34, y + 124, 30, color);
+        Icons.draw(canvas, playing ? "pause" : "play", x + 76, y + 124, 40, color);
+        Icons.draw(canvas, "next", x + 118, y + 124, 30, color);
+    }
+
+    int vpnRows() {
+        return Math.max(listNames.length, 1); // без приложений одна строка-подсказка
+    }
+
+    /** Плитка VPN или плеер разворачивается в список, как подключения. */
     private void drawVpnPanel(Canvas canvas) {
         float e = vpnExpand;
         if (e <= 0) return;
         int count = vpnRows();
-        float top = TOP + 2 * STEP;
+        // откуда вырастает список: плитка VPN или плеер
+        float from = listIsOutputs ? x(2) : LEFT;
+        float size = listIsOutputs ? STEP + CELL : CELL;
+        float top = listIsOutputs ? TOP : TOP + 2 * STEP;
         float split = clamp(e * 1.6f - 0.6f); // общий фон распадается на строки
 
         canvas.save();
         placePanel(canvas, 0, e, ROW_TOP - 46, ROW_TOP + count * ROW_STEP - 12);
         begin(canvas, 0, 0, WIDTH, HEIGHT, clamp(e * 4));
-        rect.set(LEFT, lerp(top, ROW_TOP, e), lerp(LEFT + CELL, LEFT + 317, e),
-                lerp(top + CELL, ROW_TOP + count * ROW_STEP - 12, e));
+        rect.set(lerp(from, LEFT, e), lerp(top, ROW_TOP, e), lerp(from + size, LEFT + 317, e),
+                lerp(top + size, ROW_TOP + count * ROW_STEP - 12, e));
         paint.setColor(fade(TILE, 1 - split));
         canvas.drawRoundRect(rect, lerp(34, 32, e), lerp(34, 32, e), paint);
 
         float label = clamp(e * 2.5f - 1.3f);
         if (label > 0) {
-            text(canvas, "Подключиться к…", WIDTH / 2, ROW_TOP - 22, 17, fade(WHITE, label),
+            text(canvas, listIsOutputs ? "Вывод звука" : "Подключиться к…", WIDTH / 2, ROW_TOP - 22, 17, fade(WHITE, label),
                     Paint.Align.CENTER, true);
         }
         for (int i = 0; i < count; i++) {
             float rowTop = ROW_TOP + i * ROW_STEP;
-            rect.set(LEFT, lerp(top, rowTop, e), lerp(LEFT + CELL, LEFT + 317, e),
-                    lerp(top + CELL, rowTop + CELL, e));
+            rect.set(lerp(from, LEFT, e), lerp(top, rowTop, e),
+                    lerp(from + size, LEFT + 317, e), lerp(top + size, rowTop + CELL, e));
             paint.setColor(fade(TILE, split));
             canvas.drawRoundRect(rect, lerp(34, 30, e), lerp(34, 30, e), paint);
 
-            float cx = lerp(LEFT + CELL / 2, LEFT + 36, e);
-            float cy = lerp(top + CELL / 2, rowTop + 34, e);
-            if (i < vpnIcons.length) {
+            float cx = lerp(from + size / 2, LEFT + 36, e);
+            float cy = lerp(top + size / 2, rowTop + 34, e);
+            if (listImages != null && i < listImages.length) {
                 canvas.save();
                 canvas.translate(cx - 22, cy - 22);
                 canvas.scale(44 / 144f, 44 / 144f);
-                vpnIcons[i].setBounds(0, 0, 144, 144);
-                vpnIcons[i].draw(canvas);
+                listImages[i].setBounds(0, 0, 144, 144);
+                listImages[i].draw(canvas);
                 canvas.restore();
             } else {
-                circle(canvas, cx, cy, 22, OFF);
-                Icons.draw(canvas, "key", cx, cy, 24, WHITE);
+                circle(canvas, cx, cy, 22, i == listSelected ? BLUE : OFF);
+                Icons.draw(canvas, listIcons != null && i < listIcons.length ? listIcons[i] : "key",
+                        cx, cy, 24, WHITE);
             }
             if (label > 0) {
-                String name = i < vpnNames.length ? vpnNames[i] : "Настройки VPN";
+                String name = i < listNames.length ? listNames[i] : "Настройки VPN";
                 paint.setTextSize(15);
                 text(canvas, fit(name, 240, 15), cx + 34, cy + 5, 15, fade(WHITE, label),
                         Paint.Align.LEFT, true);

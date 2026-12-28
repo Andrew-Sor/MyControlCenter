@@ -53,8 +53,10 @@ final class VpnApps {
             icons[i] = app.loadIcon(manager);
             i++;
         }
-        painter.vpnNames = names;
-        painter.vpnIcons = icons;
+        painter.listNames = names;
+        painter.listIcons = null;
+        painter.listSelected = -1;
+        painter.listImages = icons;
     }
 
     /** Открывает приложение из строки списка; если приложений нет, настройки VPN. */
