@@ -87,6 +87,10 @@ final class ControlCenterView extends View {
     private final Toggles toggles;
     private final Sliders sliders;
     private float sliderStart;
+    private boolean onStack; // палец лёг на плеер, а плееров несколько
+    private float pageStart;
+    private ValueAnimator pageAnimator;
+    private ValueAnimator liftAnimator;
     private Runnable afterClose; // выполнить, когда центр управления уже скрыт
 
     // кнопки громкости на корпусе двигают ползунок сразу, не дожидаясь опроса
@@ -278,6 +282,12 @@ final class ControlCenterView extends View {
             tracker = null;
         }
         dragging = false;
+        onStack = false;
+        painter.paging = false;
+        cancel(pageAnimator);
+        cancel(liftAnimator);
+        painter.page = Math.round(painter.page);
+        painter.lift = 0;
         if (closing) return;
         cancel(expandAnimator);
         expanded = false;
@@ -470,6 +480,52 @@ final class ControlCenterView extends View {
         painter.dragged = -1;
     }
 
+    // ---- пролистывание плееров ----
+
+    private void startPaging(float rawY) {
+        cancel(pageAnimator);
+        painter.paging = true;
+        downY = rawY; // чтобы карточка не прыгнула на порог касания
+        pageStart = painter.page;
+        liftAnimator = run(liftAnimator, painter.lift, 1, 180, new DecelerateInterpolator(),
+                value -> painter.lift = value);
+    }
+
+    private void dragPage(float dy) {
+        float page = pageStart - dy / Painter.pagePitch();
+        float last = painter.tracks.length - 1;
+        // за краем тянется всё туже
+        if (page < 0) page = -rubber(-page);
+        else if (page > last) page = last + rubber(page - last);
+        painter.page = page;
+        invalidate();
+    }
+
+    private static float rubber(float over) {
+        return (float) (0.3 * (1 - Math.exp(-over * 2)));
+    }
+
+    /** Доезжает до ближайшей карточки или, при взмахе, до следующей. */
+    private void releasePage(float velocity, float fling) {
+        painter.paging = false;
+        int target = Math.round(painter.page);
+        if (velocity < -fling) target = (int) Math.floor(painter.page) + 1;
+        else if (velocity > fling) target = (int) Math.ceil(painter.page) - 1;
+        target = Math.max(0, Math.min(target, painter.tracks.length - 1));
+        pageAnimator = run(pageAnimator, painter.page, target, 320,
+                new DecelerateInterpolator(2), value -> painter.page = value);
+        // карточка разворачивается обратно, когда уже почти доехала
+        cancel(liftAnimator);
+        liftAnimator = ValueAnimator.ofFloat(painter.lift, 0);
+        liftAnimator.setStartDelay(250);
+        liftAnimator.setDuration(250);
+        liftAnimator.addUpdateListener(a -> {
+            painter.lift = (float) a.getAnimatedValue();
+            invalidate();
+        });
+        liftAnimator.start();
+    }
+
     // ---- жесты внутри центра управления ----
 
     @Override
@@ -484,8 +540,10 @@ final class ControlCenterView extends View {
                 downX = event.getRawX();
                 downY = event.getRawY();
                 dragging = false;
+                onStack = false;
                 if (!expanded && painter.content > 0.9f) {
                     float[] at = layout(event.getX(), event.getY());
+                    onStack = painter.tracks.length > 1 && Painter.onPlayer(at[0], at[1]);
                     int slider = Painter.sliderAt(at[0], at[1]);
                     if (slider >= 0) {
                         painter.dragged = slider;
@@ -503,6 +561,16 @@ final class ControlCenterView extends View {
                 if (tracker == null) break;
                 tracker.addMovement(event);
                 float dy = event.getRawY() - downY;
+                // вертикальное движение по плееру листает плееры, а не закрывает
+                if (onStack && !painter.paging && Math.abs(dy) > slop
+                        && Math.abs(dy) > Math.abs(event.getRawX() - downX)) {
+                    startPaging(event.getRawY());
+                    dy = 0;
+                }
+                if (painter.paging) {
+                    dragPage(dy / scale());
+                    break;
+                }
                 // сдвинул палец — кнопка отменяется и уже не сработает
                 if (powerPressed && (Math.hypot(event.getRawX() - downX, dy) > slop
                         || !onPowerButton(event))) {
@@ -536,7 +604,9 @@ final class ControlCenterView extends View {
                         && event.getActionMasked() == MotionEvent.ACTION_UP
                         && onPowerButton(event);
                 releasePower();
-                if (openMenu) {
+                if (painter.paging) {
+                    releasePage(velocity, fling);
+                } else if (openMenu) {
                     host.onPowerMenu();
                 } else if (expanded) {
                     float[] at = layout(event.getX(), event.getY());

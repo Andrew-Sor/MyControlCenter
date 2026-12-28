@@ -348,7 +348,7 @@ final class Painter {
 
         // плеер
         if (tile(canvas, 2, 0, 2, 2, 32, TILE)) {
-            drawPlayer(canvas, x(2), TOP);
+            drawPlayers(canvas, x(2), TOP);
             end(canvas);
         }
 
@@ -511,9 +511,67 @@ final class Painter {
 
     // ---- плеер ----
 
-    String trackTitle, trackArtist; // null: ничего не воспроизводится
-    Bitmap art;
-    boolean playing;
+    static final class Track {
+        String title, artist;
+        Bitmap art;
+        boolean playing;
+    }
+
+    static final float PLAYER = STEP + CELL; // сторона плитки плеера
+    private static final float SHRINK = 0.17f, PAGE_GAP = 10;
+
+    Track[] tracks = new Track[0]; // пусто: ничего не воспроизводится
+    float page;     // 0 — первый плеер, дробное значение между соседними
+    float lift;     // 0..1: пока листают, карточки уменьшены и видна подложка
+    boolean paging; // палец на плитке
+
+    /** Расстояние между соседними карточками при пролистывании. */
+    static float pagePitch() {
+        return PLAYER * (1 - SHRINK) + PAGE_GAP;
+    }
+
+    static boolean onPlayer(float x, float y) {
+        float inX = x - x(2), inY = y - TOP;
+        return inX >= 0 && inX <= PLAYER && inY >= 0 && inY <= PLAYER;
+    }
+
+    private final Path pageClip = new Path();
+
+    /** Стопка карточек: по одной на плеер, листается по вертикали. */
+    private void drawPlayers(Canvas canvas, float x, float y) {
+        if (lift > 0) {
+            round(canvas, x, y, x + PLAYER, y + PLAYER, 32, fade(0x30FFFFFF, lift));
+        }
+        canvas.save();
+        rect.set(x, y, x + PLAYER, y + PLAYER);
+        pageClip.reset();
+        pageClip.addRoundRect(rect, 32, 32, Path.Direction.CW);
+        canvas.clipPath(pageClip);
+        float scale = 1 - SHRINK * lift;
+        for (int i = 0; i < Math.max(1, tracks.length); i++) {
+            float offset = i - page;
+            if (Math.abs(offset) >= 1.5f) continue;
+            canvas.save();
+            canvas.translate(0, offset * (PLAYER * scale + PAGE_GAP));
+            canvas.scale(scale, scale, x + PLAYER / 2, y + PLAYER / 2);
+            if (lift > 0) {
+                round(canvas, x, y, x + PLAYER, y + PLAYER, 32, fade(TILE, lift));
+            }
+            drawPlayer(canvas, x, y, i < tracks.length ? tracks[i] : null);
+            canvas.restore();
+        }
+        canvas.restore();
+
+        // точки справа: которая карточка из скольких
+        if (lift > 0 && tracks.length > 1) {
+            float dot = y + PLAYER / 2 - (tracks.length - 1) * 4.5f;
+            for (int i = 0; i < tracks.length; i++) {
+                float near = clamp(1 - Math.abs(i - page));
+                circle(canvas, x + PLAYER + 7, dot + i * 9, 2.5f,
+                        fade(WHITE, lift * (0.35f + 0.65f * near)));
+            }
+        }
+    }
     static final int PLAYER_OUTPUT = 0, PLAYER_PREV = 1, PLAYER_PLAY = 2, PLAYER_NEXT = 3;
 
     /** Кнопка плеера под пальцем или -1. */
@@ -527,8 +585,9 @@ final class Painter {
     private final Path artShape = new Path();
     private final android.graphics.Rect artPart = new android.graphics.Rect();
 
-    private void drawPlayer(Canvas canvas, float x, float y) {
-        boolean has = trackTitle != null;
+    private void drawPlayer(Canvas canvas, float x, float y, Track track) {
+        boolean has = track != null;
+        Bitmap art = has ? track.art : null;
         rect.set(x + 14, y + 12, x + 66, y + 64);
         if (art != null) {
             canvas.save();
@@ -550,11 +609,11 @@ final class Painter {
         Icons.draw(canvas, "cast", x + 124, y + 30, 17, WHITE);
         if (has) {
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            text(canvas, fit(trackTitle, 123, 13), x + 14, y + 84, 13, WHITE,
+            text(canvas, fit(track.title, 123, 13), x + 14, y + 84, 13, WHITE,
                     Paint.Align.LEFT, true);
-            if (trackArtist != null) {
+            if (track.artist != null) {
                 paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                text(canvas, fit(trackArtist, 123, 12), x + 14, y + 100, 12, GREY,
+                text(canvas, fit(track.artist, 123, 12), x + 14, y + 100, 12, GREY,
                         Paint.Align.LEFT, false);
             }
         } else {
@@ -563,7 +622,7 @@ final class Painter {
         }
         int color = has ? WHITE : GREY;
         Icons.draw(canvas, "prev", x + 34, y + 124, 30, color);
-        Icons.draw(canvas, playing ? "pause" : "play", x + 76, y + 124, 40, color);
+        Icons.draw(canvas, has && track.playing ? "pause" : "play", x + 76, y + 124, 40, color);
         Icons.draw(canvas, "next", x + 118, y + 124, 30, color);
     }
 
@@ -944,7 +1003,7 @@ final class Painter {
     // ---- примитивы ----
 
     private void begin(Canvas canvas, float l, float t, float r, float b, float alpha) {
-        layer.set(l - 4, t - 4, r + 4, b + 4);
+        layer.set(l - 12, t - 12, r + 12, b + 12);
         canvas.saveLayerAlpha(layer, Math.round(255 * clamp(alpha)));
     }
 
