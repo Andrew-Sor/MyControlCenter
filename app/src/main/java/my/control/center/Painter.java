@@ -52,19 +52,21 @@ final class Painter {
     boolean landscape;
     float viewW = WIDTH, viewH = HEIGHT; // размер экрана в пунктах
     // где сейчас каждая половина: центр, поворот и масштаб (меняются во время анимации)
-    final float[] halfX = {homeX(0), homeX(1)};
-    final float[] halfY = {homeY(0), homeY(1)};
+    // 0 и 1 — половины, дальше «+» и кнопка питания: они тоже переезжают и крутятся
+    static final int PLUS_PART = 2, POWER_PART = 3, PARTS = 4;
+    final float[] halfX = {homeX(0), homeX(1), homeX(2), homeX(3)};
+    final float[] halfY = {homeY(0), homeY(1), homeY(2), homeY(3)};
     float angle;
     float halfScale = 1;
     float settled = 1; // 0..1: конец поворота
 
     /** Центр половины в книжном макете. */
-    static float homeX(int half) {
-        return LEFT + HALF / 2;
+    static float homeX(int part) {
+        return part == PLUS_PART ? 45 : part == POWER_PART ? 348 : LEFT + HALF / 2;
     }
 
-    static float homeY(int half) {
-        return TOP + half * 4 * STEP + HALF / 2;
+    static float homeY(int part) {
+        return part >= PLUS_PART ? 38 : TOP + part * 4 * STEP + HALF / 2;
     }
 
     /**
@@ -73,12 +75,20 @@ final class Painter {
      */
     static float restX(int half, int rotation) {
         if (rotation % 2 == 0) return homeX(half);
+        // верхние углы после поворота оказываются у бокового края
+        if (half >= PLUS_PART) {
+            return rotation == 1 ? homeY(half) : LAND_WIDTH - homeY(half);
+        }
         boolean left = (half == 0) == (rotation == 1);
         return LAND_WIDTH / 2 + (left ? -1 : 1) * (HALF + 15) / 2;
     }
 
     static float restY(int half, int rotation) {
-        return rotation % 2 == 0 ? homeY(half) : 208;
+        if (rotation % 2 == 0) return homeY(half);
+        if (half >= PLUS_PART) {
+            return rotation == 1 ? WIDTH - homeX(half) : homeX(half);
+        }
+        return 208;
     }
 
     private void placeHalf(Canvas canvas, int half) {
@@ -311,13 +321,22 @@ final class Painter {
     private void drawTiles(Canvas canvas) {
         // «+» и выключение
         float corner = content * (1 - clamp(unfolded() * 2));
-        if (corner > 0 && !landscape) {
-            begin(canvas, 0, 0, WIDTH, 70, corner * settled);
+        if (corner > 0) {
+            canvas.save();
+            placeHalf(canvas, PLUS_PART);
+            begin(canvas, 15, 8, 75, 68, corner);
             Icons.draw(canvas, "plus", 45, 38, 22, WHITE);
+            canvas.restore();
+            canvas.restore();
+
+            canvas.save();
+            placeHalf(canvas, POWER_PART);
+            begin(canvas, POWER.left, POWER.top, POWER.right, POWER.bottom, corner);
             if (powerAlpha > 0) {
                 circle(canvas, 348, 38, 14 + 10 * powerSize, fade(0xB0000000, powerAlpha));
             }
             Icons.draw(canvas, "power", 348, 38, 20 + 8 * powerSize, WHITE);
+            canvas.restore();
             canvas.restore();
         }
 

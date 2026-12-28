@@ -41,7 +41,7 @@ final class ControlCenterView extends View {
     private static final String CALCULATOR = "com.sadellie.unitto";
     private static final int SCREENSHOT_DELAY_MS = 200; // чтобы окно и размытие успели уйти
     private static final int ROTATE_MS = 450;
-    private static final int ROTATE_DELAY_MS = 80; // пока система покажет первый кадр
+    private static final int ROTATE_DELAY_MS = 40; // пока система покажет первый кадр
 
     private final Painter painter = new Painter();
     private int rotation = -1; // поворот экрана, под который разложен макет
@@ -177,7 +177,7 @@ final class ControlCenterView extends View {
     private void syncRotation() {
         int w = getWidth(), h = getHeight();
         if (w == 0 || getDisplay() == null) return;
-        int now = getDisplay().getRotation();
+        int now = Rotation.current(getDisplay());
         boolean wide = w > h;
         if (wide != (now % 2 == 1)) {
             if (rotation >= 0) return; // размер и поворот ещё не сошлись, ждём второго
@@ -191,7 +191,7 @@ final class ControlCenterView extends View {
         boolean animate = rotation >= 0;
 
         // где половины сейчас на физическом экране, в пикселях новой ориентации
-        float[] fromX = new float[2], fromY = new float[2];
+        float[] fromX = new float[Painter.PARTS], fromY = new float[Painter.PARTS];
         float fromAngle = 0, fromScale = 1;
         if (animate) {
             boolean wasWide = rotation % 2 == 1;
@@ -199,7 +199,7 @@ final class ControlCenterView extends View {
             float oldScale = scaleFor(oldW, oldH);
             float left = (oldW - (wasWide ? Painter.LAND_WIDTH : Painter.WIDTH) * oldScale) / 2;
             float top = wasWide ? (oldH - Painter.LAND_HEIGHT * oldScale) / 2 : 0;
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < Painter.PARTS; i++) {
                 float x = left + painter.halfX[i] * oldScale;
                 float y = top + painter.halfY[i] * oldScale;
                 fromX[i] = turn == 1 ? y : turn == 3 ? oldH - y : oldW - x;
@@ -215,13 +215,13 @@ final class ControlCenterView extends View {
         if (!animate) return;
 
         float scale = scale();
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < Painter.PARTS; i++) {
             fromX[i] = (fromX[i] - offset()) / scale;
             fromY[i] = (fromY[i] - offsetY()) / scale;
         }
         float startAngle = fromAngle, startScale = fromScale / scale;
         Setter setter = t -> {
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < Painter.PARTS; i++) {
                 painter.halfX[i] = mix(fromX[i], Painter.restX(i, rotation), t);
                 painter.halfY[i] = mix(fromY[i], Painter.restY(i, rotation), t);
             }
@@ -250,7 +250,7 @@ final class ControlCenterView extends View {
         painter.viewW = w / scaleFor(w, h);
         painter.viewH = h / scaleFor(w, h);
         if (rotateAnimator == null || !rotateAnimator.isStarted()) {
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < Painter.PARTS; i++) {
                 painter.halfX[i] = Painter.restX(i, rotation);
                 painter.halfY[i] = Painter.restY(i, rotation);
             }
@@ -429,8 +429,12 @@ final class ControlCenterView extends View {
     }
 
     private boolean onPowerButton(MotionEvent event) {
-        return !painter.landscape
-                && Painter.POWER.contains(toX(event.getX()), toY(event.getY()));
+        // кнопка переезжает вместе с поворотом, считаем от её центра
+        return Painter.POWER.contains(
+                Painter.homeX(Painter.POWER_PART) + toX(event.getX())
+                        - painter.halfX[Painter.POWER_PART],
+                Painter.homeY(Painter.POWER_PART) + toY(event.getY())
+                        - painter.halfY[Painter.POWER_PART]);
     }
 
     // ---- ползунки ----
@@ -685,6 +689,8 @@ final class ControlCenterView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        // старую раскладку в окне новой ориентации рисовать нельзя
+        if (rotation >= 0 && painter.landscape != (getWidth() > getHeight())) syncRotation();
         float dim = SCRIM * painter.open + EXPANDED_SCRIM * Painter.clamp(painter.unfolded());
         canvas.drawColor(Math.round(255 * dim) << 24);
         canvas.save();

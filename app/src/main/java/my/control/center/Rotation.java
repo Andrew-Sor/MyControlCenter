@@ -1,5 +1,7 @@
 package my.control.center;
 
+import android.view.Display;
+
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -11,6 +13,18 @@ import de.robv.android.xposed.XposedHelpers;
 final class Rotation {
 
     private static final int JUMPCUT = 2; // LayoutParams.ROTATION_ANIMATION_JUMPCUT
+
+    /** Поворот по данным оконного менеджера: у своего Display он может отставать на кадр. */
+    static int current(Display display) {
+        try {
+            Class<?> global = XposedHelpers.findClass("android.view.WindowManagerGlobal", null);
+            Object windows = XposedHelpers.callStaticMethod(global, "getWindowManagerService");
+            return (Integer) XposedHelpers.callMethod(windows, "getDefaultDisplayRotation");
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+            return display.getRotation();
+        }
+    }
 
     /** SystemUI: не крутить снимок всего экрана. */
     static void hookSystemUi(ClassLoader loader) {
@@ -29,7 +43,10 @@ final class Rotation {
         }
     }
 
-    /** system_server: не гасить и не проявлять заново наше окно, а дождаться его кадра. */
+    /**
+     * system_server: пока наше окно не нарисовало кадр для нового поворота, держать старый
+     * кадр на прежнем физическом месте (штатный «бесшовный» режим), а не гасить окно.
+     */
     static void hookSystem(ClassLoader loader) {
         try {
             XposedBridge.hookAllMethods(XposedHelpers.findClass(
@@ -37,10 +54,23 @@ final class Rotation {
                     "accept", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            Object attrs = XposedHelpers.getObjectField(param.args[0], "mAttrs");
+                            Object window = param.args[0];
+                            Object attrs = XposedHelpers.getObjectField(window, "mAttrs");
                             Object title = XposedHelpers.callMethod(attrs, "getTitle");
-                            if (ControlCenterDialog.TITLE.contentEquals((CharSequence) title)) {
-                                param.setResult(null);
+                            if (!ControlCenterDialog.TITLE.contentEquals((CharSequence) title)) {
+                                return;
+                            }
+                            param.setObjectExtra("seamless", XposedHelpers.getBooleanField(
+                                    window, "mForceSeamlesslyRotate"));
+                            XposedHelpers.setBooleanField(window, "mForceSeamlesslyRotate", true);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object old = param.getObjectExtra("seamless");
+                            if (old != null) {
+                                XposedHelpers.setBooleanField(param.args[0],
+                                        "mForceSeamlesslyRotate", (Boolean) old);
                             }
                         }
                     });
