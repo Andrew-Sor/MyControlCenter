@@ -594,7 +594,10 @@ final class ControlCenterView extends View {
                         || !onPowerButton(event))) {
                     releasePower();
                 }
-                if (!dragging && Math.abs(dy) > slop) {
+                // в развёрнутом окне считается сдвиг в любую сторону
+                float moved = expanded
+                        ? (float) Math.hypot(event.getRawX() - downX, dy) : Math.abs(dy);
+                if (!dragging && moved > slop) {
                     dragging = true;
                 }
                 if (dragging && !expanded) {
@@ -633,10 +636,9 @@ final class ControlCenterView extends View {
                     int row = Painter.rowAt(x, y,
                             panel == VPN_LIST || panel == OUTPUTS
                                     ? painter.vpnRows() : Painter.AIRPLANE + 1);
-                    if (dragging) {
-                        if (velocity < -fling) setExpanded(false);
-                    } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                        if (panel == PRIVACY) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        // свайпов тут нет: после сдвига пальца окно просто закрывается
+                        if (dragging || panel == PRIVACY) {
                             setExpanded(false);
                         } else if (panel == RECORD) {
                             tapRecord(x, y);
