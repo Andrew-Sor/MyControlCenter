@@ -14,6 +14,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -119,6 +120,7 @@ final class ControlCenterView extends View {
     };
 
     private final Runnable powerHeld = this::armPower;
+    private Runnable tileHeld; // что сделать, если палец не отпускать
     private boolean powerPressed;
     private boolean powerArmed;    // удержали достаточно, меню откроется при отпускании
     private ValueAnimator powerSizeAnimator;
@@ -174,6 +176,7 @@ final class ControlCenterView extends View {
     protected void onDetachedFromWindow() {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
+        releaseHold();
         media.stop();
         PrivacyDot.setHidden(getContext(), false);
         releaseSlider();
@@ -290,6 +293,7 @@ final class ControlCenterView extends View {
     /** При повороте начатые жесты и развёрнутые плитки сбрасываются. */
     private void stopGestures() {
         releasePower();
+        releaseHold();
         releaseSlider();
         if (tracker != null) {
             tracker.recycle();
@@ -475,6 +479,45 @@ final class ControlCenterView extends View {
                         - painter.halfY[Painter.POWER_PART]);
     }
 
+    // ---- удержание плиток ----
+
+    private void holdTile(float x, float y) {
+        Runnable action;
+        if (Painter.onPlate(x, y)) {
+            action = () -> openPanel(CONNECTIVITY);
+        } else if (Painter.onButton(x, y, 0, 2)) {
+            action = () -> openSettings(Settings.ACTION_VPN_SETTINGS);
+        } else if (Painter.onButton(x, y, 1, 2)) {
+            action = () -> openSettings("android.settings.ZEN_MODE_SETTINGS");
+        } else if (Painter.onButton(x, y, 0, 5)) {
+            action = this::openCalculator;
+        } else {
+            return;
+        }
+        tileHeld = () -> {
+            tileHeld = null;
+            // остаток касания уже ничего не делает, в том числе отпускание пальца
+            if (tracker != null) {
+                tracker.recycle();
+                tracker = null;
+            }
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            action.run();
+        };
+        postDelayed(tileHeld, ViewConfiguration.getLongPressTimeout());
+    }
+
+    private void releaseHold() {
+        if (tileHeld == null) return;
+        removeCallbacks(tileHeld);
+        tileHeld = null;
+    }
+
+    private void openSettings(String action) {
+        SystemActions.launch(getContext(), new Intent(action));
+        close();
+    }
+
     // ---- ползунки ----
 
     /** Пока палец на ползунке, жест целиком принадлежит ему. */
@@ -574,11 +617,16 @@ final class ControlCenterView extends View {
                 if (!expanded && painter.content > 0.9f && onPowerButton(event)) {
                     pressPower();
                 }
+                if (!expanded && painter.content > 0.9f && painter.settled >= 1) {
+                    float[] at = layout(event.getX(), event.getY());
+                    holdTile(at[0], at[1]);
+                }
                 break;
             case MotionEvent.ACTION_MOVE: {
                 if (tracker == null) break;
                 tracker.addMovement(event);
                 float dy = event.getRawY() - downY;
+                if (Math.hypot(event.getRawX() - downX, dy) > slop) releaseHold();
                 // вертикальное движение по плееру листает плееры, а не закрывает
                 if (onStack && !painter.paging && Math.abs(dy) > slop
                         && Math.abs(dy) > Math.abs(event.getRawX() - downX)) {
@@ -625,6 +673,7 @@ final class ControlCenterView extends View {
                         && event.getActionMasked() == MotionEvent.ACTION_UP
                         && onPowerButton(event);
                 releasePower();
+                releaseHold();
                 if (painter.paging) {
                     releasePage(velocity, fling);
                 } else if (openMenu) {

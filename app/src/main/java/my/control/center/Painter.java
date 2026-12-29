@@ -563,6 +563,11 @@ final class Painter {
     }
 
     /** Маленькая кнопка в этой клетке сетки под пальцем? */
+    /** Вся плитка подключений, включая её кнопки. */
+    static boolean onPlate(float x, float y) {
+        return x >= LEFT && x <= LEFT + PLAYER && y >= TOP && y <= TOP + PLAYER;
+    }
+
     static boolean onButton(float x, float y, int column, int row) {
         return Math.hypot(x - x(column) - CELL / 2, y - TOP - row * STEP - CELL / 2)
                 <= CELL / 2;
