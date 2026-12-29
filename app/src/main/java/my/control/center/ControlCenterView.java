@@ -7,6 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -43,6 +46,10 @@ final class ControlCenterView extends View {
     private static final int ROTATE_MS = 450;
     private static final int ROTATE_DELAY_MS = 40; // пока система покажет первый кадр
 
+    private static final float BLUR_CONTENT_DP = 18;
+    private static final float CONTENT_DIM = 0.3f;
+
+    private final RenderNode blurred = new RenderNode("privacy");
     private final Painter painter = new Painter();
     private int rotation = -1; // поворот экрана, под который разложен макет
     private ValueAnimator rotateAnimator;
@@ -71,11 +78,12 @@ final class ControlCenterView extends View {
     private float contentTarget;
     private boolean expanded;
     // что сейчас развёрнуто
-    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3;
+    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3, PRIVACY = 4;
     private int panel = CONNECTIVITY;
     private final VpnApps vpnApps;
     private final Outputs outputs;
     private final Media media;
+    private final Privacy privacy;
     private boolean closing;
 
     private float downX;
@@ -126,6 +134,7 @@ final class ControlCenterView extends View {
         vpnApps = new VpnApps(context);
         outputs = new Outputs(context);
         media = new Media(context, painter, this::invalidate);
+        privacy = new Privacy(context);
         Torch.watch(context, toggles.torchCamera());
         refresh();
     }
@@ -136,6 +145,9 @@ final class ControlCenterView extends View {
         // наушники могли подключить, пока список открыт
         if (panel == OUTPUTS && painter.vpnExpand > 0) outputs.load(painter);
         painter.recording = SystemActions.isRecording();
+        // открытый список не меняется под пальцем
+        if (painter.privacyExpand <= 0) privacy.read(painter);
+        if (isAttachedToWindow()) PrivacyDot.setHidden(getContext(), true);
         toggles.apply(painter); // только что нажатое не должно мигать обратно
         sliders.read(painter);
         invalidate();
@@ -146,6 +158,7 @@ final class ControlCenterView extends View {
         super.onAttachedToWindow();
         post(updateStatus);
         media.start();
+        PrivacyDot.setHidden(getContext(), true);
         getContext().getSystemService(DisplayManager.class)
                 .registerDisplayListener(rotationListener, null);
         Torch.listener = () -> {
@@ -162,6 +175,7 @@ final class ControlCenterView extends View {
         removeCallbacks(updateStatus);
         removeCallbacks(powerHeld);
         media.stop();
+        PrivacyDot.setHidden(getContext(), false);
         releaseSlider();
         Torch.listener = null;
         getContext().getSystemService(DisplayManager.class)
@@ -294,6 +308,7 @@ final class ControlCenterView extends View {
         painter.expand = 0;
         painter.vpnExpand = 0;
         painter.recExpand = 0;
+        painter.privacyExpand = 0;
         if (contentTarget == 1) open(); // поворот мог прервать жест на полпути
     }
 
@@ -396,12 +411,14 @@ final class ControlCenterView extends View {
 
     private float panelValue() {
         return panel == VPN_LIST || panel == OUTPUTS ? painter.vpnExpand
-                : panel == RECORD ? painter.recExpand : painter.expand;
+                : panel == RECORD ? painter.recExpand
+                : panel == PRIVACY ? painter.privacyExpand : painter.expand;
     }
 
     private void setPanel(float value) {
         if (panel == VPN_LIST || panel == OUTPUTS) painter.vpnExpand = value;
         else if (panel == RECORD) painter.recExpand = value;
+        else if (panel == PRIVACY) painter.privacyExpand = value;
         else painter.expand = value;
     }
 
@@ -411,6 +428,7 @@ final class ControlCenterView extends View {
         painter.expand = 0;
         painter.vpnExpand = 0;
         painter.recExpand = 0;
+        painter.privacyExpand = 0;
         panel = which;
         if (which == VPN_LIST || which == OUTPUTS) painter.listIsOutputs = which == OUTPUTS;
         if (which == VPN_LIST) vpnApps.load(painter);
@@ -618,7 +636,9 @@ final class ControlCenterView extends View {
                     if (dragging) {
                         if (velocity < -fling) setExpanded(false);
                     } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                        if (panel == RECORD) {
+                        if (panel == PRIVACY) {
+                            setExpanded(false);
+                        } else if (panel == RECORD) {
                             tapRecord(x, y);
                         } else if (row < 0) {
                             setExpanded(false);
@@ -654,7 +674,10 @@ final class ControlCenterView extends View {
         float y = at[1];
         if (painter.content <= 0.9f || painter.settled < 1) return;
         int icon = Painter.iconAt(x, y);
-        if (icon >= 0) {
+        // значок не принадлежит половинам, поэтому по координатам холста
+        if (painter.onPill(toX(px), toY(py))) {
+            openPanel(PRIVACY);
+        } else if (icon >= 0) {
             toggle(icon);
         } else if (Painter.CLUSTER.contains(x, y)) {
             openPanel(CONNECTIVITY);
@@ -784,6 +807,23 @@ final class ControlCenterView extends View {
         return painter.landscape ? (getHeight() - Painter.LAND_HEIGHT * scale()) / 2 : 0;
     }
 
+    /** Плитки за списком «Конфиденциальность»: чуть меньше, размытые и затемнённые. */
+    private void drawBlurred(Canvas canvas, float amount) {
+        blurred.setPosition(0, 0, getWidth(), getHeight());
+        Canvas inner = blurred.beginRecording();
+        float back = 1 - 0.04f * amount;
+        inner.scale(back, back, getWidth() / 2f, getHeight() / 2f);
+        inner.translate(offset(), offsetY());
+        inner.scale(scale(), scale());
+        painter.drawContent(inner);
+        blurred.endRecording();
+        float radius = BLUR_CONTENT_DP * getResources().getDisplayMetrics().density * amount;
+        blurred.setRenderEffect(RenderEffect.createBlurEffect(Math.max(0.1f, radius),
+                Math.max(0.1f, radius), Shader.TileMode.DECAL));
+        canvas.drawRenderNode(blurred);
+        canvas.drawColor(Math.round(255 * CONTENT_DIM * amount) << 24);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         // старую раскладку в окне новой ориентации рисовать нельзя
@@ -795,7 +835,17 @@ final class ControlCenterView extends View {
         canvas.scale(scale(), scale());
         painter.now = SystemClock.uptimeMillis();
         painter.animating = false;
-        painter.draw(canvas);
+        float privacyShown = Painter.clamp(painter.privacyExpand);
+        if (privacyShown > 0 && canvas.isHardwareAccelerated()) {
+            canvas.restore();
+            drawBlurred(canvas, privacyShown);
+            canvas.save();
+            canvas.translate(offset(), offsetY());
+            canvas.scale(scale(), scale());
+        } else {
+            painter.drawContent(canvas);
+        }
+        painter.drawPrivacy(canvas);
         canvas.restore();
         if (painter.animating) postInvalidateOnAnimation();
     }

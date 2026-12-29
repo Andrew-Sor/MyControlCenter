@@ -157,6 +157,7 @@ final class Painter {
     float vpnExpand; // 0..1: разворот плитки VPN
     float stretch; // дотягивание за крайнее положение
     float recExpand; // 0..1: разворот окна записи экрана
+    float privacyExpand; // 0..1: разворот списка «Конфиденциальность»
 
     // настройки записи, в порядке строк окна
     static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
@@ -211,11 +212,145 @@ final class Painter {
     boolean alarm;
 
     void draw(Canvas canvas) {
+        drawContent(canvas);
+        drawPrivacy(canvas);
+    }
+
+    /** Всё, кроме индикатора: за его раскрытым списком это размывается. */
+    void drawContent(Canvas canvas) {
         drawStatus(canvas);
         if (content > 0) drawTiles(canvas);
         drawConnectivity(canvas);
         drawVpnPanel(canvas);
         drawRecordPanel(canvas);
+    }
+
+    // ---- камера, микрофон, геолокация ----
+
+    static final int CAMERA = 0, MICROPHONE = 1, LOCATION = 2;
+    static final int MAX_ACCESSES = 7;
+
+    static final class Access {
+        String app;
+        Drawable icon;
+        int type;
+        boolean active; // прямо сейчас, а не только что
+    }
+
+    private static final String[] ACCESS_NAMES = {"Камера", "Микрофон", "Геолокация"};
+    private static final String[] ACCESS_ICONS = {"camera", "mic", "location"};
+    private static final int[] ACCESS_COLORS = {GREEN, ORANGE, BLUE};
+
+    Access[] accesses = new Access[0];
+    private final RectF pill = new RectF(); // где сейчас значок, в координатах холста
+
+    boolean onPill(float x, float y) {
+        return accesses.length > 0 && x >= pill.left - 12 && x <= pill.right + 12
+                && y >= pill.top - 8 && y <= pill.bottom + 8;
+    }
+
+    private static void accessIcon(Canvas canvas, int type, float cx, float cy, float radius,
+            Paint paint) {
+        paint.setColor(ACCESS_COLORS[type]);
+        canvas.drawCircle(cx, cy, radius, paint);
+        Icons.draw(canvas, ACCESS_ICONS[type], cx, cy, radius * 1.3f, WHITE);
+    }
+
+    /**
+     * Значок сверху по центру, а при развороте список: цветные кружки перелетают
+     * из значка в свои строки, остальное проявляется.
+     */
+    void drawPrivacy(Canvas canvas) {
+        float shown = fade("pill", accesses.length > 0 ? 1 : 0, 250);
+        if (accesses.length == 0) return;
+        float e = privacyExpand;
+        float other = Math.max(Math.max(expand, vpnExpand), recExpand);
+        float alpha = shown * content * settled * (1 - clamp(other * 2));
+        if (alpha <= 0) return;
+
+        float middle = landscape ? LAND_WIDTH / 2 : WIDTH / 2;
+        float y = landscape ? 31 : 70 - 16 * (1 - content) + stretch * 0.15f;
+
+        // какие виды доступа есть, по кружку на каждый
+        int[] place = {-1, -1, -1};
+        int types = 0;
+        for (int type = 0; type < 3; type++) {
+            for (Access access : accesses) {
+                if (access.type == type) {
+                    place[type] = types++;
+                    break;
+                }
+            }
+        }
+        int more = 0;
+        for (int i = 1; i < accesses.length; i++) {
+            boolean seen = false;
+            for (int j = 0; j < i; j++) seen |= accesses[j].app.equals(accesses[i].app);
+            if (!seen) more++;
+        }
+        String tail = more > 0 ? " и ещё " + more : "";
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        String label = fit(accesses[0].app, 130, 14) + tail;
+        paint.setTextSize(14);
+        float circles = 19 + (types - 1) * 14;
+        float width = circles + 9 + paint.measureText(label) + 20;
+        float left = middle - width / 2;
+        pill.set(left, y - 11, left + width, y + 11);
+
+        // подпись значка гаснет первой
+        float closed = alpha * (1 - clamp(e * 2.5f));
+        if (closed > 0) {
+            begin(canvas, pill.left, pill.top, pill.right, pill.bottom, closed);
+            text(canvas, label, left + circles + 9, y + 5, 14, WHITE, Paint.Align.LEFT, true);
+            Icons.draw(canvas, "chevron", left + width - 6, y, 18, GREY);
+            canvas.restore();
+        }
+
+        float shiftX = landscape ? (LAND_WIDTH - WIDTH) / 2 : 0;
+        float open = clamp(e * 1.8f - 0.5f) * alpha;
+        if (open > 0) {
+            canvas.save();
+            float grow = 0.9f + 0.1f * clamp(e);
+            canvas.scale(grow, grow, middle, 120);
+            canvas.translate(shiftX, 0);
+            begin(canvas, 0, 70, WIDTH, 150 + accesses.length * 36, open);
+            Icons.draw(canvas, "hand", 43, 91, 18, WHITE);
+            text(canvas, "Конфиденциальность", 59, 97, 17, WHITE, Paint.Align.LEFT, true);
+            round(canvas, 33, 111, WIDTH - 33, 112, 0.5f, 0x55FFFFFF);
+            for (int i = 0; i < accesses.length; i++) {
+                Access access = accesses[i];
+                float row = 137 + i * 36;
+                if (access.icon != null) {
+                    canvas.save();
+                    canvas.translate(33, row - 11);
+                    canvas.scale(22 / 144f, 22 / 144f);
+                    access.icon.setBounds(0, 0, 144, 144);
+                    access.icon.draw(canvas);
+                    canvas.restore();
+                }
+                paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                text(canvas, fit(access.app, 120, 15), 62, row + 5, 15, WHITE,
+                        Paint.Align.LEFT, true);
+                String what = ACCESS_NAMES[access.type] + (access.active ? "" : ", недавно");
+                text(canvas, what, 212, row + 5, 13, GREY, Paint.Align.LEFT, false);
+            }
+            canvas.restore();
+            canvas.restore();
+        }
+
+        // кружки: из значка в строки
+        float t = clamp(e);
+        begin(canvas, 0, 40, viewW, 150 + accesses.length * 36, alpha);
+        for (int i = accesses.length - 1; i >= 0; i--) {
+            int type = accesses[i].type;
+            boolean first = true; // в свёрнутом значке кружок один на вид
+            for (int j = 0; j < i; j++) first &= accesses[j].type != type;
+            if (!first && e <= 0) continue;
+            float fromX = left + 9.5f + place[type] * 14;
+            accessIcon(canvas, type, lerp(fromX, shiftX + 196, t), lerp(y, 137 + i * 36, t), 10,
+                    paint);
+        }
+        canvas.restore();
     }
 
     /** Насколько развёрнута любая из плиток: остальное в это время прячется. */
@@ -225,7 +360,8 @@ final class Painter {
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
     private void drawStatus(Canvas canvas) {
-        float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(unfolded() * 2));
+        float alpha = clamp(open * 2 - 0.6f) * (1 - clamp(unfolded() * 2))
+                * (1 - clamp(privacyExpand * 2));
         if (alpha <= 0) return;
         float y = landscape ? -10 + 41 * Math.min(open, 1)
                 : 38 + 63 * Math.min(open, 1) + stretch * 0.15f;
@@ -326,7 +462,7 @@ final class Painter {
 
     private void drawTiles(Canvas canvas) {
         // «+» и выключение
-        float corner = content * (1 - clamp(unfolded() * 2));
+        float corner = content * (1 - clamp(unfolded() * 2)) * (1 - clamp(privacyExpand * 2));
         if (corner > 0) {
             canvas.save();
             placeHalf(canvas, PLUS_PART);
