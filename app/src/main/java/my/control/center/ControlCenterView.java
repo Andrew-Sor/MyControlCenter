@@ -43,6 +43,7 @@ final class ControlCenterView extends View {
     private static final int POWER_HOLD_MS = 500; // сколько держать, чтобы сработало
     private static final int STATUS_MS = 1000; // как часто обновлять строку статуса
     private static final String CALCULATOR = "com.sadellie.unitto";
+    private static final String SHAZAM = "com.shazam.android";
     private static final int SCREENSHOT_DELAY_MS = 200; // чтобы окно и размытие успели уйти
     private static final int ROTATE_MS = 450;
     private static final int ROTATE_DELAY_MS = 40; // пока система покажет первый кадр
@@ -491,6 +492,15 @@ final class ControlCenterView extends View {
             action = () -> openSettings("android.settings.ZEN_MODE_SETTINGS");
         } else if (Painter.onButton(x, y, 0, 5)) {
             action = this::openCalculator;
+        } else if (Painter.onCapsule(x, y, 0, 4)) {
+            action = () -> openApp(SHAZAM);
+        } else if (Painter.onButton(x, y, 1, 5)) {
+            action = () -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS);
+        } else if (Painter.onButton(x, y, 2, 5)) {
+            action = () -> {
+                afterClose = toggles::partialScreenshot;
+                close();
+            };
         } else {
             return;
         }
@@ -814,9 +824,13 @@ final class ControlCenterView extends View {
     }
 
     private void openCalculator() {
-        Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(CALCULATOR);
+        openApp(CALCULATOR);
+    }
+
+    private void openApp(String name) {
+        Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(name);
         if (intent == null) {
-            XposedBridge.log("MyControlCenter: " + CALCULATOR + " is not installed");
+            XposedBridge.log("MyControlCenter: " + name + " is not installed");
             return;
         }
         SystemActions.launch(getContext(), intent);

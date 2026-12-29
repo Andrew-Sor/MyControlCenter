@@ -12,6 +12,8 @@ import android.location.LocationManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiManager;
+import android.os.Looper;
+import android.os.Handler;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
@@ -156,6 +158,21 @@ final class Toggles {
             }
         } catch (Throwable t) {
             XposedBridge.log("MyControlCenter: screenshot failed");
+            XposedBridge.log(t);
+        }
+    }
+
+    /** То же, что удержание плитки «Скриншот» в DerpFest: снимок сразу открывается в обрезке. */
+    void partialScreenshot() {
+        try {
+            Class<?> type = XposedHelpers.findClass(
+                    "com.android.internal.util.ScreenshotHelper", null);
+            Object helper = XposedHelpers.newInstance(type, context);
+            // TAKE_SCREENSHOT_SELECTED_REGION и SCREENSHOT_GLOBAL_ACTIONS
+            XposedHelpers.callMethod(helper, "takeScreenshot",
+                    2, 0, new Handler(Looper.getMainLooper()), null);
+        } catch (Throwable t) {
+            XposedBridge.log("MyControlCenter: partial screenshot failed");
             XposedBridge.log(t);
         }
     }
