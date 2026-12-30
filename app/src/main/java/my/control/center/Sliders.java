@@ -61,6 +61,16 @@ final class Sliders {
         }
     }
 
+    /** Уровни остальных потоков для микшера (пока только показываются). */
+    void readMix(Painter painter) {
+        int[] streams = {AudioManager.STREAM_VOICE_CALL, AudioManager.STREAM_RING,
+                AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_ALARM};
+        for (int i = 0; i < streams.length; i++) {
+            painter.mixLevels[i] = audio.getStreamVolume(streams[i])
+                    / (float) Math.max(audio.getStreamMaxVolume(streams[i]), 1);
+        }
+    }
+
     /** finished: палец отпущен, значение нужно сохранить. */
     void set(int which, float value, boolean finished) {
         try {

@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 
 import de.robv.android.xposed.XposedBridge;
@@ -80,7 +81,7 @@ final class ControlCenterView extends View {
     private float contentTarget;
     private boolean expanded;
     // что сейчас развёрнуто
-    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3, PRIVACY = 4;
+    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3, PRIVACY = 4, MIXER = 5;
     private int panel = CONNECTIVITY;
     private final VpnApps vpnApps;
     private final Outputs outputs;
@@ -122,6 +123,8 @@ final class ControlCenterView extends View {
 
     private final Runnable powerHeld = this::armPower;
     private Runnable tileHeld; // что сделать, если палец не отпускать
+    private ValueAnimator pressAnimator;
+    private boolean onMixerItem; // палец лёг на ползунок или кнопку микшера
     private boolean powerPressed;
     private boolean powerArmed;    // удержали достаточно, меню откроется при отпускании
     private ValueAnimator powerSizeAnimator;
@@ -314,6 +317,7 @@ final class ControlCenterView extends View {
         painter.vpnExpand = 0;
         painter.recExpand = 0;
         painter.privacyExpand = 0;
+        painter.mixExpand = 0;
         if (contentTarget == 1) open(); // поворот мог прервать жест на полпути
     }
 
@@ -417,13 +421,16 @@ final class ControlCenterView extends View {
     private float panelValue() {
         return panel == VPN_LIST || panel == OUTPUTS ? painter.vpnExpand
                 : panel == RECORD ? painter.recExpand
-                : panel == PRIVACY ? painter.privacyExpand : painter.expand;
+                : panel == PRIVACY ? painter.privacyExpand
+                : panel == MIXER ? painter.mixExpand : painter.expand;
     }
 
     private void setPanel(float value) {
+        if (panel == MIXER && !expanded && value < 0.02f) painter.volumePress = 0;
         if (panel == VPN_LIST || panel == OUTPUTS) painter.vpnExpand = value;
         else if (panel == RECORD) painter.recExpand = value;
         else if (panel == PRIVACY) painter.privacyExpand = value;
+        else if (panel == MIXER) painter.mixExpand = value;
         else painter.expand = value;
     }
 
@@ -434,7 +441,10 @@ final class ControlCenterView extends View {
         painter.vpnExpand = 0;
         painter.recExpand = 0;
         painter.privacyExpand = 0;
+        painter.mixExpand = 0;
+        if (which != MIXER) painter.volumePress = 0;
         panel = which;
+        if (which == MIXER) sliders.readMix(painter);
         if (which == VPN_LIST || which == OUTPUTS) painter.listIsOutputs = which == OUTPUTS;
         if (which == VPN_LIST) vpnApps.load(painter);
         if (which == OUTPUTS) outputs.load(painter);
@@ -496,6 +506,14 @@ final class ControlCenterView extends View {
             action = () -> openApp(SHAZAM);
         } else if (Painter.onButton(x, y, 1, 5)) {
             action = () -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS);
+        } else if (Painter.onButton(x, y, 3, 4)) {
+            action = () -> openSettings(Settings.ACTION_SOUND_SETTINGS);
+        } else if (Painter.onButton(x, y, 3, 5) && !SystemActions.isRecording()) {
+            action = () -> {
+                Context context = getContext();
+                afterClose = () -> SystemActions.recordDialog(context);
+                close();
+            };
         } else if (Painter.onButton(x, y, 2, 5)) {
             action = () -> {
                 afterClose = toggles::partialScreenshot;
@@ -504,6 +522,21 @@ final class ControlCenterView extends View {
         } else {
             return;
         }
+        hold(action);
+    }
+
+    /** Пока палец на ползунке громкости, тот понемногу растёт, потом раскрывается. */
+    private void holdVolume() {
+        hold(() -> {
+            releaseSlider();
+            openPanel(MIXER);
+        });
+        pressAnimator = run(pressAnimator, painter.volumePress, 1,
+                ViewConfiguration.getLongPressTimeout(), new AccelerateInterpolator(),
+                value -> painter.volumePress = value);
+    }
+
+    private void hold(Runnable action) {
         tileHeld = () -> {
             tileHeld = null;
             // остаток касания уже ничего не делает, в том числе отпускание пальца
@@ -521,6 +554,10 @@ final class ControlCenterView extends View {
         if (tileHeld == null) return;
         removeCallbacks(tileHeld);
         tileHeld = null;
+        if (painter.volumePress > 0 || (pressAnimator != null && pressAnimator.isRunning())) {
+            pressAnimator = run(pressAnimator, painter.volumePress, 0, 180,
+                    new DecelerateInterpolator(), value -> painter.volumePress = value);
+        }
     }
 
     private void openSettings(String action) {
@@ -533,6 +570,10 @@ final class ControlCenterView extends View {
     /** Пока палец на ползунке, жест целиком принадлежит ему. */
     private void dragSlider(MotionEvent event) {
         int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_MOVE
+                || Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > slop) {
+            releaseHold(); // палец повёл ползунок или отпустил: это не удержание
+        }
         if (action == MotionEvent.ACTION_MOVE) {
             // как на iPhone: значение меняется на пройденный путь, а не прыгает под палец
             float path = (event.getRawY() - downY) / (Painter.SLIDER_HEIGHT * scale());
@@ -612,6 +653,10 @@ final class ControlCenterView extends View {
                 downY = event.getRawY();
                 dragging = false;
                 onStack = false;
+                if (expanded && panel == MIXER) {
+                    float[] at = layout(event.getX(), event.getY());
+                    onMixerItem = Painter.onMixer(at[0], at[1]);
+                }
                 if (!expanded && painter.content > 0.9f) {
                     float[] at = layout(event.getX(), event.getY());
                     onStack = painter.tracks.length > 1 && Painter.onPlayer(at[0], at[1]);
@@ -619,6 +664,7 @@ final class ControlCenterView extends View {
                     if (slider >= 0) {
                         painter.dragged = slider;
                         sliderStart = painter.sliders[slider];
+                        if (slider == Painter.VOLUME) holdVolume();
                         break;
                     }
                 }
@@ -697,7 +743,10 @@ final class ControlCenterView extends View {
                                     ? painter.vpnRows() : Painter.AIRPLANE + 1);
                     if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                         // свайпов тут нет: после сдвига пальца окно просто закрывается
-                        if (dragging || panel == PRIVACY) {
+                        if (panel == MIXER) {
+                            // ползунки и кнопки пока ничего не делают
+                            if (!onMixerItem) setExpanded(false);
+                        } else if (dragging || panel == PRIVACY) {
                             setExpanded(false);
                         } else if (panel == RECORD) {
                             tapRecord(x, y);

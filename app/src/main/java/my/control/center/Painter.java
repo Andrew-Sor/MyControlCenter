@@ -158,6 +158,10 @@ final class Painter {
     float stretch; // дотягивание за крайнее положение
     float recExpand; // 0..1: разворот окна записи экрана
     float privacyExpand; // 0..1: разворот списка «Конфиденциальность»
+    float mixExpand;     // 0..1: разворот ползунка громкости в микшер
+    float volumePress;   // 0..1: ползунок громкости растёт, пока его держат
+    // вызов, рингтон, уведомления, будильник; медиа берётся из обычного ползунка
+    final float[] mixLevels = {0.5f, 0.5f, 0.5f, 0.5f};
 
     // настройки записи, в порядке строк окна
     static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
@@ -223,6 +227,133 @@ final class Painter {
         drawConnectivity(canvas);
         drawVpnPanel(canvas);
         drawRecordPanel(canvas);
+        drawMixer(canvas);
+    }
+
+    // ---- микшер громкости ----
+
+    private static final String[] MIX_NAMES = {"Медиа", "Вызов", "Звонок", "Уведомления",
+            "Будильник"};
+    private static final String[] MIX_ICONS = {"music", "call", "ringtone", "bell", "alarm"};
+    // левый верхний угол каждого ползунка: сверху три, ниже два
+    private static final float[][] MIX_AT = {
+            {46.5f, 118}, {156.5f, 118}, {266.5f, 118}, {101.5f, 410}, {211.5f, 410}};
+    private static final float MIX_WIDTH = 80, MIX_HEIGHT = 210;
+    private static final float[] MIX_BUTTON_X = {86.5f, 196.5f, 306.5f};
+    private static final float MIX_BUTTON_Y = 710;
+    private static final String[] MIX_BUTTON_NAMES = {"Без звука", "Не беспокоить",
+            "Настройки"};
+    private static final String[] MIX_BUTTON_ICONS = {"silent", "moon", "settings"};
+
+    private final Path mixClip = new Path();
+
+    /** Попадание в ползунок или кнопку микшера: такое касание его не закрывает. */
+    static boolean onMixer(float x, float y) {
+        for (float[] at : MIX_AT) {
+            if (x >= at[0] && x <= at[0] + MIX_WIDTH && y >= at[1] && y <= at[1] + MIX_HEIGHT) {
+                return true;
+            }
+        }
+        for (float cx : MIX_BUTTON_X) {
+            if (Math.hypot(x - cx, y - MIX_BUTTON_Y) <= CELL / 2) return true;
+        }
+        return false;
+    }
+
+    /** Своя доля общего хода для элемента, начинающего с задержкой. */
+    private static float later(float e, float delay) {
+        return Math.max(0, (e - delay) / (1 - delay));
+    }
+
+    /**
+     * Плитка громкости перелетает на место ползунка «Медиа», остальные вырастают
+     * из неё по очереди, кнопки поднимаются снизу.
+     */
+    private void drawMixer(Canvas canvas) {
+        float e = mixExpand;
+        if (e <= 0) return;
+        float fromX = x(3), fromY = TOP + 2 * STEP;
+
+        canvas.save();
+        placePanel(canvas, 0, e, 70, 778);
+        // сначала дальние, чтобы «Медиа» летел поверх остальных
+        for (int i = 4; i >= 0; i--) {
+            // «Медиа» летит из плитки, остальные проступают уже на своих местах: так они
+            // не наползают друг на друга
+            float t = i == 0 ? e : later(e, 0.14f + i * 0.06f);
+            float alpha = i == 0 ? rowAlpha(2) : clamp(t * 1.5f);
+            if (alpha <= 0) continue;
+            float left = i == 0 ? lerp(fromX, MIX_AT[i][0], t) : MIX_AT[i][0];
+            float top = i == 0 ? lerp(fromY, MIX_AT[i][1], t) : MIX_AT[i][1];
+            float width = i == 0 ? lerp(CELL, MIX_WIDTH, t) : MIX_WIDTH;
+            float height = i == 0 ? lerp(SLIDER_HEIGHT, MIX_HEIGHT, t) : MIX_HEIGHT;
+            // подхватывает увеличение от удержания и плавно его снимает
+            float press = i == 0 ? 1 + 0.07f * volumePress * (1 - clamp(e)) : 1;
+            float value = i == 0 ? clamp(sliders[VOLUME]) : mixLevels[i - 1];
+            float cx = left + width / 2;
+            float radius = lerp(24, 30, clamp(t));
+
+            canvas.save();
+            canvas.scale(press, press, cx, top + height / 2);
+            if (i > 0) { // чуть расходятся от середины и подрастают
+                canvas.translate((WIDTH / 2 - cx) * 0.18f * (1 - t),
+                        (430 - top - height / 2) * 0.12f * (1 - t));
+                float grow = 0.55f + 0.45f * t;
+                canvas.scale(grow, grow, cx, top + height / 2);
+            }
+            begin(canvas, left, top - 40, left + width, top + height + 30, alpha);
+            round(canvas, left, top, left + width, top + height, radius, TILE);
+            canvas.save();
+            rect.set(left, top, left + width, top + height);
+            mixClip.reset();
+            mixClip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            canvas.clipPath(mixClip);
+            canvas.clipRect(left, top + height * (1 - value), left + width, top + height);
+            round(canvas, left, top, left + width, top + height, 0, LIGHT);
+            canvas.restore();
+
+            // значок над ползунком; у «Медиа» он улетает туда из самого ползунка
+            float icon = i == 0 ? clamp(t) : 1;
+            float iconY = lerp(top + height - 34, top - 20, icon);
+            if (i == 0 && t < 0.6f) {
+                begin(canvas, cx - 20, iconY - 18, cx + 20, iconY + 18, 1 - clamp(t * 1.7f));
+                drawSpeaker(canvas, cx, iconY, value);
+                canvas.restore();
+            }
+            float white = i == 0 ? clamp(t * 2 - 0.5f) : clamp(t * 2.5f - 1);
+            if (white > 0) {
+                Icons.draw(canvas, MIX_ICONS[i], cx, iconY, 16 + 10 * white, fade(WHITE, white));
+            }
+            float label = clamp(t * 2.5f - 1.4f);
+            if (label > 0) {
+                text(canvas, MIX_NAMES[i], cx, top + height + 21 - 6 * label, 13,
+                        fade(WHITE, label), Paint.Align.CENTER, true);
+            }
+            canvas.restore();
+            canvas.restore();
+        }
+
+        for (int i = 0; i < 3; i++) {
+            float t = later(e, 0.22f + i * 0.07f);
+            float alpha = clamp(t * 2);
+            if (alpha <= 0) continue;
+            float cx = lerp(WIDTH / 2, MIX_BUTTON_X[i], 0.6f + 0.4f * t);
+            float cy = MIX_BUTTON_Y + 70 * (1 - t);
+            float scale = 0.5f + 0.5f * t;
+            canvas.save();
+            canvas.scale(scale, scale, cx, cy);
+            begin(canvas, cx - 60, cy - 40, cx + 60, cy + 66, alpha);
+            circle(canvas, cx, cy, CELL / 2, TILE);
+            Icons.draw(canvas, MIX_BUTTON_ICONS[i], cx, cy, 30, WHITE);
+            float label = clamp(t * 2.5f - 1.4f);
+            if (label > 0) {
+                text(canvas, MIX_BUTTON_NAMES[i], cx, cy + 54, 12, fade(WHITE, label),
+                        Paint.Align.CENTER, true);
+            }
+            canvas.restore();
+            canvas.restore();
+        }
+        canvas.restore();
     }
 
     // ---- камера, микрофон, геолокация ----
@@ -264,7 +395,7 @@ final class Painter {
         float shown = fade("pill", accesses.length > 0 ? 1 : 0, 250);
         if (accesses.length == 0) return;
         float e = privacyExpand;
-        float other = Math.max(Math.max(expand, vpnExpand), recExpand);
+        float other = Math.max(Math.max(Math.max(expand, vpnExpand), recExpand), mixExpand);
         float alpha = shown * content * settled * (1 - clamp(other * 2));
         if (alpha <= 0) return;
 
@@ -355,7 +486,7 @@ final class Painter {
 
     /** Насколько развёрнута любая из плиток: остальное в это время прячется. */
     float unfolded() {
-        return Math.max(Math.max(expand, vpnExpand), recExpand);
+        return Math.max(Math.max(Math.max(expand, vpnExpand), recExpand), mixExpand);
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
@@ -600,7 +731,7 @@ final class Painter {
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
         float shown = rowAlpha(0);
-        float other = Math.max(vpnExpand, recExpand); // открыта другая плитка
+        float other = Math.max(Math.max(vpnExpand, recExpand), mixExpand); // открыта другая
         float alpha = shown * (1 - clamp(other * 1.6f));
         if (alpha <= 0) return;
 
@@ -992,7 +1123,17 @@ final class Painter {
     private void slider(Canvas canvas, int which) {
         // под пальцем значение идёт сразу, изменения извне (кнопки, автояркость) плавно
         float value = fade("slider" + which, sliders[which], dragged == which ? 0 : 200);
-        if (!tile(canvas, 2 + which, 2, 1, 2, 24, TILE)) return;
+        // развёрнутый микшер рисует этот ползунок сам
+        if (which == VOLUME && mixExpand > 0) return;
+        canvas.save();
+        if (which == VOLUME && volumePress > 0) {
+            float grow = 1 + 0.07f * volumePress;
+            canvas.scale(grow, grow, x(3) + CELL / 2, TOP + 2 * STEP + SLIDER_HEIGHT / 2);
+        }
+        if (!tile(canvas, 2 + which, 2, 1, 2, 24, TILE)) {
+            canvas.restore();
+            return;
+        }
         float left = x(2 + which), top = TOP + 2 * STEP, height = SLIDER_HEIGHT;
         // заливка обрезана по скруглению самого ползунка
         canvas.save();
@@ -1003,6 +1144,7 @@ final class Painter {
         if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value);
         else drawSpeaker(canvas, cx, cy, value);
         end(canvas);
+        canvas.restore();
     }
 
     /** Солнце растёт вместе с яркостью: и диск, и лучи. */
