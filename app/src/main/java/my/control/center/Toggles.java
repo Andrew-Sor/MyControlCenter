@@ -5,8 +5,6 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.hardware.camera2.CameraAccessException;
-import android.hardware.camera2.CameraCharacteristics;
-import android.hardware.camera2.CameraManager;
 import android.hardware.input.InputManager;
 import android.location.LocationManager;
 import android.media.AudioManager;
@@ -106,8 +104,7 @@ final class Toggles {
                 break;
             case Painter.TORCH:
                 try {
-                    context.getSystemService(CameraManager.class).setTorchMode(torchCamera(), on);
-                    Torch.set(on);
+                    Torch.turn(context, on);
                 } catch (CameraAccessException e) {
                     throw new IllegalStateException(e); // камера занята
                 }
@@ -123,26 +120,6 @@ final class Toggles {
             default:
                 break;
         }
-    }
-
-    /** Камера со вспышкой, по возможности задняя; null, если вспышки нет. */
-    String torchCamera() {
-        CameraManager cameras = context.getSystemService(CameraManager.class);
-        String found = null;
-        try {
-            for (String id : cameras.getCameraIdList()) {
-                CameraCharacteristics info = cameras.getCameraCharacteristics(id);
-                if (!Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
-                    continue;
-                }
-                Integer facing = info.get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) return id;
-                if (found == null) found = id;
-            }
-        } catch (CameraAccessException e) {
-            XposedBridge.log(e);
-        }
-        return found;
     }
 
     /** Нажатие клавиши PrintScreen: система снимает экран так же, как кнопками на корпусе. */

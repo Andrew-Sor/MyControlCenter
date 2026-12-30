@@ -81,7 +81,8 @@ final class ControlCenterView extends View {
     private float contentTarget;
     private boolean expanded;
     // что сейчас развёрнуто
-    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3, PRIVACY = 4, MIXER = 5;
+    private static final int CONNECTIVITY = 0, VPN_LIST = 1, RECORD = 2, OUTPUTS = 3, PRIVACY = 4, MIXER = 5,
+            FLASHLIGHT = 6;
     private int panel = CONNECTIVITY;
     private final VpnApps vpnApps;
     private final Outputs outputs;
@@ -117,7 +118,7 @@ final class ControlCenterView extends View {
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
-            if (painter.dragged < 0 && painter.mixDragged < 0) refresh(); // под пальцем ничего тяжёлого
+            if (painter.dragged < 0 && painter.mixDragged < 0 && !painter.torchDragged) refresh(); // под пальцем ничего тяжёлого
             postDelayed(this, STATUS_MS);
         }
     };
@@ -126,6 +127,7 @@ final class ControlCenterView extends View {
     private Runnable tileHeld; // что сделать, если палец не отпускать
     private ValueAnimator pressAnimator;
     private int mixButton = -1;  // на какую кнопку микшера лёг палец
+    private int torchButton = -1;
     private float mixStartY;
     private float mixStartValue;
     private boolean powerPressed;
@@ -144,13 +146,13 @@ final class ControlCenterView extends View {
         outputs = new Outputs(context);
         media = new Media(context, painter, this::invalidate);
         privacy = new Privacy(context);
-        Torch.watch(context, toggles.torchCamera());
+        Torch.watch(context);
         refresh();
     }
 
     private void refresh() {
         status.read(painter);
-        painter.torch = Torch.on;
+        readTorch();
         // наушники могли подключить, пока список открыт
         if (panel == OUTPUTS && painter.vpnExpand > 0) outputs.load(painter);
         painter.recording = SystemActions.isRecording();
@@ -163,6 +165,14 @@ final class ControlCenterView extends View {
         invalidate();
     }
 
+    private void readTorch() {
+        painter.torch = Torch.on;
+        painter.torchMode = Torch.mode();
+        painter.torchFront = Torch.hasFront();
+        painter.torchDimmable = Torch.dimmable();
+        if (!painter.torchDragged) painter.torchLevel = Torch.shownLevel();
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -172,7 +182,7 @@ final class ControlCenterView extends View {
         getContext().getSystemService(DisplayManager.class)
                 .registerDisplayListener(rotationListener, null);
         Torch.listener = () -> {
-            painter.torch = Torch.on;
+            readTorch();
             invalidate();
         };
         getContext().registerReceiver(volumeReceiver,
@@ -324,6 +334,7 @@ final class ControlCenterView extends View {
         painter.recExpand = 0;
         painter.privacyExpand = 0;
         painter.mixExpand = 0;
+        painter.torchExpand = 0;
         if (contentTarget == 1) open(); // поворот мог прервать жест на полпути
     }
 
@@ -428,15 +439,18 @@ final class ControlCenterView extends View {
         return panel == VPN_LIST || panel == OUTPUTS ? painter.vpnExpand
                 : panel == RECORD ? painter.recExpand
                 : panel == PRIVACY ? painter.privacyExpand
-                : panel == MIXER ? painter.mixExpand : painter.expand;
+                : panel == MIXER ? painter.mixExpand
+                : panel == FLASHLIGHT ? painter.torchExpand : painter.expand;
     }
 
     private void setPanel(float value) {
         if (panel == MIXER && !expanded && value < 0.02f) painter.volumePress = 0;
+        if (panel == FLASHLIGHT && !expanded && value < 0.02f) painter.torchPress = 0;
         if (panel == VPN_LIST || panel == OUTPUTS) painter.vpnExpand = value;
         else if (panel == RECORD) painter.recExpand = value;
         else if (panel == PRIVACY) painter.privacyExpand = value;
         else if (panel == MIXER) painter.mixExpand = value;
+        else if (panel == FLASHLIGHT) painter.torchExpand = value;
         else painter.expand = value;
     }
 
@@ -448,7 +462,9 @@ final class ControlCenterView extends View {
         painter.recExpand = 0;
         painter.privacyExpand = 0;
         painter.mixExpand = 0;
+        painter.torchExpand = 0;
         if (which != MIXER) painter.volumePress = 0;
+        if (which != FLASHLIGHT) painter.torchPress = 0;
         panel = which;
         if (which == MIXER) sliders.readMix(painter);
         if (which == VPN_LIST || which == OUTPUTS) painter.listIsOutputs = which == OUTPUTS;
@@ -512,6 +528,9 @@ final class ControlCenterView extends View {
             action = () -> openApp(SHAZAM);
         } else if (Painter.onButton(x, y, 1, 5)) {
             action = () -> openSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS);
+        } else if (Painter.onButton(x, y, 2, 4)) {
+            holdTorch();
+            return;
         } else if (Painter.onButton(x, y, 3, 4)) {
             action = () -> openSettings(Settings.ACTION_SOUND_SETTINGS);
         } else if (Painter.onButton(x, y, 3, 5) && !SystemActions.isRecording()) {
@@ -542,6 +561,13 @@ final class ControlCenterView extends View {
                 value -> painter.volumePress = value);
     }
 
+    private void holdTorch() {
+        hold(() -> openPanel(FLASHLIGHT));
+        pressAnimator = run(pressAnimator, painter.torchPress, 1,
+                ViewConfiguration.getLongPressTimeout(), new AccelerateInterpolator(),
+                value -> painter.torchPress = value);
+    }
+
     private void hold(Runnable action) {
         tileHeld = () -> {
             tileHeld = null;
@@ -560,9 +586,14 @@ final class ControlCenterView extends View {
         if (tileHeld == null) return;
         removeCallbacks(tileHeld);
         tileHeld = null;
-        if (painter.volumePress > 0 || (pressAnimator != null && pressAnimator.isRunning())) {
-            pressAnimator = run(pressAnimator, painter.volumePress, 0, 180,
-                    new DecelerateInterpolator(), value -> painter.volumePress = value);
+        // палец убрали раньше: увеличенная плитка возвращается
+        cancel(pressAnimator);
+        float volume = painter.volumePress, torch = painter.torchPress;
+        if (volume > 0 || torch > 0) {
+            pressAnimator = run(pressAnimator, 1, 0, 180, new DecelerateInterpolator(), value -> {
+                painter.volumePress = volume * value;
+                painter.torchPress = torch * value;
+            });
         }
     }
 
@@ -623,6 +654,36 @@ final class ControlCenterView extends View {
 
     private void releaseMix() {
         painter.mixDragged = -1;
+        painter.torchDragged = false;
+    }
+
+    // ---- фонарик ----
+
+    private void dragTorch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_MOVE) {
+            float path = (layout(event.getX(), event.getY())[1] - mixStartY)
+                    / Painter.TORCH_HEIGHT;
+            painter.torchLevel = Painter.clamp(mixStartValue - path);
+            Torch.setLevel(getContext(), painter.torchLevel);
+            invalidate();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            releaseMix();
+            readTorch();
+            invalidate();
+        }
+    }
+
+    private void tapTorch(float x, float y) {
+        int button = Painter.torchButtonAt(x, y);
+        if (button < 0) {
+            setExpanded(false);
+        } else if (button == torchButton && (button == Torch.MAIN || Torch.hasFront())) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            Torch.choose(getContext(), button);
+            readTorch();
+            invalidate();
+        }
     }
 
     private void tapMixer(float x, float y) {
@@ -701,12 +762,26 @@ final class ControlCenterView extends View {
             dragMix(event);
             return true;
         }
+        if (painter.torchDragged) {
+            dragTorch(event);
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downX = event.getRawX();
                 downY = event.getRawY();
                 dragging = false;
                 onStack = false;
+                if (expanded && panel == FLASHLIGHT) {
+                    float[] at = layout(event.getX(), event.getY());
+                    torchButton = Painter.torchButtonAt(at[0], at[1]);
+                    if (Painter.onTorchSlider(at[0], at[1])) {
+                        painter.torchDragged = true;
+                        mixStartY = at[1];
+                        mixStartValue = painter.torchLevel;
+                        break;
+                    }
+                }
                 if (expanded && panel == MIXER) {
                     float[] at = layout(event.getX(), event.getY());
                     mixButton = Painter.mixButtonAt(at[0], at[1]);
@@ -805,7 +880,10 @@ final class ControlCenterView extends View {
                                     ? painter.vpnRows() : Painter.AIRPLANE + 1);
                     if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                         // свайпов тут нет: после сдвига пальца окно просто закрывается
-                        if (panel == MIXER) {
+                        if (panel == FLASHLIGHT) {
+                            if (dragging) setExpanded(false);
+                            else tapTorch(x, y);
+                        } else if (panel == MIXER) {
                             if (dragging) setExpanded(false);
                             else tapMixer(x, y);
                         } else if (dragging || panel == PRIVACY) {

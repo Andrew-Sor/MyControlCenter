@@ -163,6 +163,11 @@ final class Painter {
     // вызов, рингтон, уведомления, будильник; медиа берётся из обычного ползунка
     final float[] mixLevels = {0.5f, 0.5f, 0.5f, 0.5f};
     int mixDragged = -1; // какой ползунок микшера сейчас тянут
+    float torchExpand; // 0..1: разворот плитки фонарика
+    float torchPress;  // 0..1: плитка фонарика растёт, пока её держат
+    float torchLevel;  // 0 — выключен
+    int torchMode;
+    boolean torchFront, torchDimmable, torchDragged;
 
     // настройки записи, в порядке строк окна
     static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
@@ -229,6 +234,136 @@ final class Painter {
         drawVpnPanel(canvas);
         drawRecordPanel(canvas);
         drawMixer(canvas);
+        drawTorch(canvas);
+    }
+
+    // ---- фонарик ----
+
+    static final float TORCH_HEIGHT = 310;
+    private static final float TORCH_WIDTH = 128, TORCH_LEFT = (393 - 128) / 2f, TORCH_TOP = 208;
+    private static final float TORCH_BUTTON_Y = 624;
+    private static final String[] TORCH_NAMES = {"Основной", "Фронтальный", "360°"};
+    private static final String[] TORCH_ICONS = {"torch", "front", "around"};
+
+    static boolean onTorchSlider(float x, float y) {
+        return x >= TORCH_LEFT && x <= TORCH_LEFT + TORCH_WIDTH
+                && y >= TORCH_TOP && y <= TORCH_TOP + TORCH_HEIGHT;
+    }
+
+    static int torchButtonAt(float x, float y) {
+        for (int i = 0; i < 3; i++) {
+            if (Math.hypot(x - MIX_BUTTON_X[i], y - TORCH_BUTTON_Y) <= CELL / 2) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Кнопка фонарика вырастает в большой ползунок, значок взлетает над ним и начинает
+     * светить, кнопки режимов по очереди поднимаются снизу.
+     */
+    private void drawTorch(Canvas canvas) {
+        float e = torchExpand;
+        if (e <= 0) return;
+        float t = clamp(e);
+        float fromX = x(2), fromY = TOP + 4 * STEP;
+        float level = fade("torchLevel", torchLevel, torchDragged ? 0 : 220);
+
+        canvas.save();
+        placePanel(canvas, 1, e, 100, 760);
+        float alpha = rowAlpha(4);
+        float press = 1 + 0.12f * torchPress * (1 - t);
+        float left = lerp(fromX, TORCH_LEFT, e);
+        float top = lerp(fromY, TORCH_TOP, e);
+        float width = lerp(CELL, TORCH_WIDTH, e);
+        float height = lerp(CELL, TORCH_HEIGHT, e);
+        float radius = lerp(CELL / 2, 44, t);
+        // свёрнутая кнопка залита целиком, развёрнутый ползунок — по яркости
+        float filled = lerp(torch ? 1 : 0, level, t);
+
+        canvas.save();
+        canvas.scale(press, press, left + width / 2, top + height / 2);
+        begin(canvas, left, top, left + width, top + height, alpha);
+        round(canvas, left, top, left + width, top + height, radius, TILE);
+        canvas.save();
+        rect.set(left, top, left + width, top + height);
+        mixClip.reset();
+        mixClip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+        canvas.clipPath(mixClip);
+        canvas.clipRect(left, top + height * (1 - filled), left + width, top + height);
+        round(canvas, left, top, left + width, top + height, 0, LIGHT);
+        canvas.restore();
+        canvas.restore();
+        canvas.restore();
+
+        // значок: из середины кнопки наверх, над ползунком
+        float cx = lerp(fromX + CELL / 2, WIDTH / 2, e);
+        float cy = lerp(fromY + CELL / 2, 158, e);
+        begin(canvas, cx - 60, cy - 60, cx + 60, cy + 40, alpha);
+        Icons.draw(canvas, "torch", cx, cy, lerp(30, 48, t),
+                blend(torch ? BLUE : WHITE, WHITE, t));
+        float light = clamp(t * 2 - 1) * clamp(level * 6);
+        if (light > 0) { // лучи тем длиннее, чем ярче
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(3.5f);
+            paint.setColor(fade(0xFFFFD60A, light));
+            for (int i = -2; i <= 2; i++) {
+                double angle = Math.toRadians(-90 + i * 27);
+                float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
+                float from = 29, to = from + 4 + 17 * level * (i % 2 == 0 ? 1 : 0.65f);
+                canvas.drawLine(cx + dx * from, cy + 4 + dy * from, cx + dx * to,
+                        cy + 4 + dy * to, paint);
+            }
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        canvas.restore();
+
+        float caption = clamp(t * 2.5f - 1.4f);
+        if (caption > 0) {
+            String value = !torch || level < 0.01f ? "Выкл."
+                    : torchDimmable ? Math.round(level * 100) + "%" : "Вкл.";
+            text(canvas, value, WIDTH / 2, TORCH_TOP + TORCH_HEIGHT + 32 - 6 * caption, 17,
+                    fade(WHITE, caption), Paint.Align.CENTER, true);
+        }
+
+        for (int i = 0; i < 3; i++) {
+            float own = later(e, 0.18f + i * 0.08f);
+            float shown = clamp(own * 2);
+            if (shown <= 0) continue;
+            boolean missing = i != 0 && !torchFront;
+            boolean chosen = torch && torchMode == i;
+            float bx = lerp(WIDTH / 2, MIX_BUTTON_X[i], 0.6f + 0.4f * own);
+            float by = TORCH_BUTTON_Y + 80 * (1 - own);
+            float scale = 0.5f + 0.5f * own;
+            canvas.save();
+            canvas.scale(scale, scale, bx, by);
+            begin(canvas, bx - 60, by - 40, bx + 60, by + 72, shown * (missing ? 0.4f : 1));
+            circle(canvas, bx, by, CELL / 2, color("tb" + i, chosen ? LIGHT : TILE));
+            Icons.draw(canvas, TORCH_ICONS[i], bx, by, 32,
+                    color("tf" + i, chosen ? BLUE : WHITE));
+            float label = clamp(own * 2.5f - 1.4f);
+            if (label > 0) {
+                text(canvas, TORCH_NAMES[i], bx, by + 61, 13, fade(WHITE, label),
+                        Paint.Align.CENTER, true);
+            }
+            canvas.restore();
+            canvas.restore();
+        }
+        if (!torchFront && caption > 0) {
+            text(canvas, "Фронтальная вспышка недоступна", WIDTH / 2, 730, 12,
+                    fade(GREY, caption), Paint.Align.CENTER, false);
+        }
+        canvas.restore();
+    }
+
+    private static int blend(int from, int to, float t) {
+        int result = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            int a = from >>> shift & 0xFF, b = to >>> shift & 0xFF;
+            result |= Math.round(a + (b - a) * t) << shift;
+        }
+        return result;
     }
 
     // ---- микшер громкости ----
@@ -421,7 +556,8 @@ final class Painter {
         float shown = fade("pill", accesses.length > 0 ? 1 : 0, 250);
         if (accesses.length == 0) return;
         float e = privacyExpand;
-        float other = Math.max(Math.max(Math.max(expand, vpnExpand), recExpand), mixExpand);
+        float other = Math.max(Math.max(Math.max(expand, vpnExpand), recExpand),
+                Math.max(mixExpand, torchExpand));
         float alpha = shown * content * settled * (1 - clamp(other * 2));
         if (alpha <= 0) return;
 
@@ -512,7 +648,8 @@ final class Painter {
 
     /** Насколько развёрнута любая из плиток: остальное в это время прячется. */
     float unfolded() {
-        return Math.max(Math.max(Math.max(expand, vpnExpand), recExpand), mixExpand);
+        return Math.max(Math.max(Math.max(expand, vpnExpand), recExpand),
+                Math.max(mixExpand, torchExpand));
     }
 
     /** Строка оператора и батареи выезжает с места статус-бара. */
@@ -757,7 +894,8 @@ final class Painter {
     private void drawConnectivity(Canvas canvas) {
         float e = expand;
         float shown = rowAlpha(0);
-        float other = Math.max(Math.max(vpnExpand, recExpand), mixExpand); // открыта другая
+        float other = Math.max(Math.max(vpnExpand, recExpand),
+                Math.max(mixExpand, torchExpand)); // открыта другая
         float alpha = shown * (1 - clamp(other * 1.6f));
         if (alpha <= 0) return;
 
@@ -1115,9 +1253,20 @@ final class Painter {
         String key = column + ":" + row;
         back = color("back" + key, back);
         front = color("front" + key, front);
-        if (!tile(canvas, column, row, 1, 1, CELL / 2, back)) return;
+        boolean flashlight = column == 2 && row == 4;
+        if (flashlight && torchExpand > 0) return; // развёрнутая панель рисует её сама
+        canvas.save();
+        if (flashlight && torchPress > 0) {
+            float grow = 1 + 0.12f * torchPress;
+            canvas.scale(grow, grow, x(column) + CELL / 2, TOP + row * STEP + CELL / 2);
+        }
+        if (!tile(canvas, column, row, 1, 1, CELL / 2, back)) {
+            canvas.restore();
+            return;
+        }
         Icons.draw(canvas, icon, x(column) + CELL / 2, TOP + row * STEP + CELL / 2, 30, front);
         end(canvas);
+        canvas.restore();
     }
 
     private void capsule(Canvas canvas, int column, int row, String icon, String title,
