@@ -239,7 +239,7 @@ final class Painter {
     // левый верхний угол каждого ползунка: сверху три, ниже два
     private static final float[][] MIX_AT = {
             {46.5f, 118}, {156.5f, 118}, {266.5f, 118}, {101.5f, 410}, {211.5f, 410}};
-    private static final float MIX_WIDTH = 80, MIX_HEIGHT = MIX_SLIDER_HEIGHT;
+    private static final float MIX_WIDTH = 80, MIX_HEIGHT = Painter.MIX_SLIDER_HEIGHT;
     private static final float[] MIX_BUTTON_X = {86.5f, 196.5f, 306.5f};
     private static final float MIX_BUTTON_Y = 710;
     private static final String[] RINGER_NAMES = {"Без звука", "Вибрация", "Звук"};
