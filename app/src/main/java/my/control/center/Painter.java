@@ -162,6 +162,7 @@ final class Painter {
     float volumePress;   // 0..1: ползунок громкости растёт, пока его держат
     // вызов, рингтон, уведомления, будильник; медиа берётся из обычного ползунка
     final float[] mixLevels = {0.5f, 0.5f, 0.5f, 0.5f};
+    int mixDragged = -1; // какой ползунок микшера сейчас тянут
 
     // настройки записи, в порядке строк окна
     static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
@@ -238,26 +239,32 @@ final class Painter {
     // левый верхний угол каждого ползунка: сверху три, ниже два
     private static final float[][] MIX_AT = {
             {46.5f, 118}, {156.5f, 118}, {266.5f, 118}, {101.5f, 410}, {211.5f, 410}};
-    private static final float MIX_WIDTH = 80, MIX_HEIGHT = 210;
+    private static final float MIX_WIDTH = 80, MIX_HEIGHT = MIX_SLIDER_HEIGHT;
     private static final float[] MIX_BUTTON_X = {86.5f, 196.5f, 306.5f};
     private static final float MIX_BUTTON_Y = 710;
-    private static final String[] MIX_BUTTON_NAMES = {"Без звука", "Не беспокоить",
-            "Настройки"};
-    private static final String[] MIX_BUTTON_ICONS = {"silent", "moon", "settings"};
+    private static final String[] RINGER_NAMES = {"Без звука", "Вибрация", "Звук"};
 
     private final Path mixClip = new Path();
 
-    /** Попадание в ползунок или кнопку микшера: такое касание его не закрывает. */
-    static boolean onMixer(float x, float y) {
-        for (float[] at : MIX_AT) {
+    static final int MIX_RINGER = 0, MIX_DND = 1, MIX_SETTINGS = 2;
+    static final float MIX_SLIDER_HEIGHT = 210;
+
+    /** Ползунок микшера под пальцем (0 — медиа) или -1. */
+    static int mixSliderAt(float x, float y) {
+        for (int i = 0; i < MIX_AT.length; i++) {
+            float[] at = MIX_AT[i];
             if (x >= at[0] && x <= at[0] + MIX_WIDTH && y >= at[1] && y <= at[1] + MIX_HEIGHT) {
-                return true;
+                return i;
             }
         }
-        for (float cx : MIX_BUTTON_X) {
-            if (Math.hypot(x - cx, y - MIX_BUTTON_Y) <= CELL / 2) return true;
+        return -1;
+    }
+
+    static int mixButtonAt(float x, float y) {
+        for (int i = 0; i < MIX_BUTTON_X.length; i++) {
+            if (Math.hypot(x - MIX_BUTTON_X[i], y - MIX_BUTTON_Y) <= CELL / 2) return i;
         }
-        return false;
+        return -1;
     }
 
     /** Своя доля общего хода для элемента, начинающего с задержкой. */
@@ -289,7 +296,8 @@ final class Painter {
             float height = i == 0 ? lerp(SLIDER_HEIGHT, MIX_HEIGHT, t) : MIX_HEIGHT;
             // подхватывает увеличение от удержания и плавно его снимает
             float press = i == 0 ? 1 + 0.07f * volumePress * (1 - clamp(e)) : 1;
-            float value = i == 0 ? clamp(sliders[VOLUME]) : mixLevels[i - 1];
+            float value = fade("mix" + i, i == 0 ? clamp(sliders[VOLUME]) : mixLevels[i - 1],
+                    mixDragged == i ? 0 : 200);
             float cx = left + width / 2;
             float radius = lerp(24, 30, clamp(t));
 
@@ -301,7 +309,7 @@ final class Painter {
                 float grow = 0.55f + 0.45f * t;
                 canvas.scale(grow, grow, cx, top + height / 2);
             }
-            begin(canvas, left, top - 40, left + width, top + height + 30, alpha);
+            begin(canvas, left, top - 40, left + width, top + height + 38, alpha);
             round(canvas, left, top, left + width, top + height, radius, TILE);
             canvas.save();
             rect.set(left, top, left + width, top + height);
@@ -326,7 +334,7 @@ final class Painter {
             }
             float label = clamp(t * 2.5f - 1.4f);
             if (label > 0) {
-                text(canvas, MIX_NAMES[i], cx, top + height + 21 - 6 * label, 13,
+                text(canvas, MIX_NAMES[i], cx, top + height + 29 - 6 * label, 13,
                         fade(WHITE, label), Paint.Align.CENTER, true);
             }
             canvas.restore();
@@ -342,12 +350,30 @@ final class Painter {
             float scale = 0.5f + 0.5f * t;
             canvas.save();
             canvas.scale(scale, scale, cx, cy);
-            begin(canvas, cx - 60, cy - 40, cx + 60, cy + 66, alpha);
-            circle(canvas, cx, cy, CELL / 2, TILE);
-            Icons.draw(canvas, MIX_BUTTON_ICONS[i], cx, cy, 30, WHITE);
+            begin(canvas, cx - 60, cy - 40, cx + 60, cy + 72, alpha);
+            // первые две выглядят и переключаются так же, как плитки в центре управления
+            String icon = "settings", name = "Настройки";
+            int back = TILE, front = WHITE;
+            if (i == MIX_RINGER) {
+                icon = ringer == 0 ? "silent" : ringer == 1 ? "vibration" : "bell";
+                name = RINGER_NAMES[Math.max(0, Math.min(ringer, 2))];
+                if (ringer != 2) {
+                    back = LIGHT;
+                    front = RED;
+                }
+            } else if (i == MIX_DND) {
+                icon = "moon";
+                name = "Не беспокоить";
+                if (dnd) {
+                    back = LIGHT;
+                    front = BLUE;
+                }
+            }
+            circle(canvas, cx, cy, CELL / 2, color("mb" + i, back));
+            Icons.draw(canvas, icon, cx, cy, 30, color("mf" + i, front));
             float label = clamp(t * 2.5f - 1.4f);
             if (label > 0) {
-                text(canvas, MIX_BUTTON_NAMES[i], cx, cy + 54, 12, fade(WHITE, label),
+                text(canvas, name, cx, cy + 61, 12, fade(WHITE, label),
                         Paint.Align.CENTER, true);
             }
             canvas.restore();

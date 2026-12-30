@@ -53,7 +53,7 @@ final class Sliders {
                 XposedBridge.log(t);
             }
         }
-        if (painter.dragged != Painter.VOLUME
+        if (painter.dragged != Painter.VOLUME && painter.mixDragged != 0
                 && SystemClock.uptimeMillis() - volumeSetAt > SETTLE_MS) {
             sentVolume = -1;
             int index = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
@@ -61,14 +61,44 @@ final class Sliders {
         }
     }
 
-    /** Уровни остальных потоков для микшера (пока только показываются). */
+    // потоки ползунков микшера после «Медиа»
+    private static final int[] STREAMS = {AudioManager.STREAM_VOICE_CALL,
+            AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_ALARM};
+    private final long[] mixSetAt = new long[STREAMS.length];
+    private final int[] mixSent = {-1, -1, -1, -1};
+
     void readMix(Painter painter) {
-        int[] streams = {AudioManager.STREAM_VOICE_CALL, AudioManager.STREAM_RING,
-                AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_ALARM};
-        for (int i = 0; i < streams.length; i++) {
-            painter.mixLevels[i] = audio.getStreamVolume(streams[i])
-                    / (float) Math.max(audio.getStreamMaxVolume(streams[i]), 1);
+        for (int i = 0; i < STREAMS.length; i++) {
+            if (painter.mixDragged == i + 1
+                    || SystemClock.uptimeMillis() - mixSetAt[i] <= SETTLE_MS) {
+                continue;
+            }
+            mixSent[i] = -1;
+            painter.mixLevels[i] = audio.getStreamVolume(STREAMS[i]) / (float) max(STREAMS[i]);
         }
+    }
+
+    /** slider: номер ползунка микшера, 1..4 (0 — это обычная громкость медиа). */
+    void setMix(int slider, float value) {
+        int i = slider - 1;
+        int stream = STREAMS[i];
+        mixSetAt[i] = SystemClock.uptimeMillis();
+        // у вызова и будильника система не даёт опуститься до нуля
+        int index = Math.max(audio.getStreamMinVolume(stream), Math.round(value * max(stream)));
+        if (index == mixSent[i]) return;
+        mixSent[i] = index;
+        background.post(() -> {
+            try {
+                audio.setStreamVolume(stream, index, 0);
+            } catch (Throwable t) {
+                XposedBridge.log(t);
+            }
+        });
+    }
+
+    private int max(int stream) {
+        return Math.max(audio.getStreamMaxVolume(stream), 1);
     }
 
     /** finished: палец отпущен, значение нужно сохранить. */

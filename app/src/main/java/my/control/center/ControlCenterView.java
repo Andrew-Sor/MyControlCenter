@@ -110,13 +110,14 @@ final class ControlCenterView extends View {
         public void onReceive(Context context, Intent intent) {
             // только ползунки: полное обновление на каждый шаг громкости тормозило жест
             sliders.read(painter);
+            if (painter.mixExpand > 0) sliders.readMix(painter);
             invalidate();
         }
     };
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
-            if (painter.dragged < 0) refresh(); // под пальцем ничего тяжёлого
+            if (painter.dragged < 0 && painter.mixDragged < 0) refresh(); // под пальцем ничего тяжёлого
             postDelayed(this, STATUS_MS);
         }
     };
@@ -124,7 +125,9 @@ final class ControlCenterView extends View {
     private final Runnable powerHeld = this::armPower;
     private Runnable tileHeld; // что сделать, если палец не отпускать
     private ValueAnimator pressAnimator;
-    private boolean onMixerItem; // палец лёг на ползунок или кнопку микшера
+    private int mixButton = -1;  // на какую кнопку микшера лёг палец
+    private float mixStartY;
+    private float mixStartValue;
     private boolean powerPressed;
     private boolean powerArmed;    // удержали достаточно, меню откроется при отпускании
     private ValueAnimator powerSizeAnimator;
@@ -156,6 +159,7 @@ final class ControlCenterView extends View {
         if (isAttachedToWindow()) PrivacyDot.setHidden(getContext(), true);
         toggles.apply(painter); // только что нажатое не должно мигать обратно
         sliders.read(painter);
+        if (painter.mixExpand > 0) sliders.readMix(painter);
         invalidate();
     }
 
@@ -184,6 +188,7 @@ final class ControlCenterView extends View {
         media.stop();
         PrivacyDot.setHidden(getContext(), false);
         releaseSlider();
+        releaseMix();
         Torch.listener = null;
         getContext().getSystemService(DisplayManager.class)
                 .unregisterDisplayListener(rotationListener);
@@ -299,6 +304,7 @@ final class ControlCenterView extends View {
         releasePower();
         releaseHold();
         releaseSlider();
+        releaseMix();
         if (tracker != null) {
             tracker.recycle();
             tracker = null;
@@ -592,6 +598,50 @@ final class ControlCenterView extends View {
         painter.dragged = -1;
     }
 
+    // ---- микшер ----
+
+    private void dragMix(MotionEvent event) {
+        int action = event.getActionMasked();
+        int slider = painter.mixDragged;
+        if (action == MotionEvent.ACTION_MOVE) {
+            // в точках макета: в альбомной панель уменьшена, и путь считается по ней
+            float path = (layout(event.getX(), event.getY())[1] - mixStartY)
+                    / Painter.MIX_SLIDER_HEIGHT;
+            float value = Painter.clamp(mixStartValue - path);
+            if (slider == 0) {
+                painter.sliders[Painter.VOLUME] = value;
+                sliders.set(Painter.VOLUME, value, false);
+            } else {
+                painter.mixLevels[slider - 1] = value;
+                sliders.setMix(slider, value);
+            }
+            invalidate();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            releaseMix();
+        }
+    }
+
+    private void releaseMix() {
+        painter.mixDragged = -1;
+    }
+
+    private void tapMixer(float x, float y) {
+        int button = Painter.mixButtonAt(x, y);
+        if (button < 0) {
+            setExpanded(false);
+        } else if (button != mixButton) {
+            return;
+        } else if (button == Painter.MIX_RINGER) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            toggles.nextRinger(painter);
+            invalidate();
+        } else if (button == Painter.MIX_DND) {
+            toggle(Painter.DND);
+        } else {
+            openSettings(Settings.ACTION_SOUND_SETTINGS);
+        }
+    }
+
     // ---- пролистывание плееров ----
 
     private void startPaging(float rawY) {
@@ -647,6 +697,10 @@ final class ControlCenterView extends View {
             dragSlider(event);
             return true;
         }
+        if (painter.mixDragged >= 0) {
+            dragMix(event);
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downX = event.getRawX();
@@ -655,7 +709,15 @@ final class ControlCenterView extends View {
                 onStack = false;
                 if (expanded && panel == MIXER) {
                     float[] at = layout(event.getX(), event.getY());
-                    onMixerItem = Painter.onMixer(at[0], at[1]);
+                    mixButton = Painter.mixButtonAt(at[0], at[1]);
+                    int slider = Painter.mixSliderAt(at[0], at[1]);
+                    if (slider >= 0) {
+                        painter.mixDragged = slider;
+                        mixStartY = at[1];
+                        mixStartValue = slider == 0 ? painter.sliders[Painter.VOLUME]
+                                : painter.mixLevels[slider - 1];
+                        break;
+                    }
                 }
                 if (!expanded && painter.content > 0.9f) {
                     float[] at = layout(event.getX(), event.getY());
@@ -744,8 +806,8 @@ final class ControlCenterView extends View {
                     if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                         // свайпов тут нет: после сдвига пальца окно просто закрывается
                         if (panel == MIXER) {
-                            // ползунки и кнопки пока ничего не делают
-                            if (!onMixerItem) setExpanded(false);
+                            if (dragging) setExpanded(false);
+                            else tapMixer(x, y);
                         } else if (dragging || panel == PRIVACY) {
                             setExpanded(false);
                         } else if (panel == RECORD) {
