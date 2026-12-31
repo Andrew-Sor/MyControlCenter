@@ -165,9 +165,10 @@ final class Painter {
     int mixDragged = -1; // какой ползунок микшера сейчас тянут
     float torchExpand; // 0..1: разворот плитки фонарика
     float torchPress;  // 0..1: плитка фонарика растёт, пока её держат
-    float torchLevel;  // 0 — выключен
+    final float[] torchLevel = new float[2]; // основная и фронтальная, 0 — выключена
     int torchMode;
-    boolean torchFront, torchDimmable, torchDragged;
+    boolean torchFront, torchDimmable;
+    int torchDragged = -1; // какой ползунок яркости под пальцем
 
     // настройки записи, в порядке строк окна
     static final int REC_AUDIO = 0, REC_TAPS = 1, REC_DOT = 2, REC_LOW = 3, REC_LONG = 4,
@@ -240,7 +241,8 @@ final class Painter {
     // ---- фонарик ----
 
     static final float TORCH_HEIGHT = 310;
-    private static final float TORCH_WIDTH = 128, TORCH_LEFT = (393 - 128) / 2f, TORCH_TOP = 208;
+    private static final float TORCH_WIDTH = 108, TORCH_TOP = 208;
+    private static final float[] TORCH_LEFT = {62, 223};
     private static final float TORCH_BUTTON_Y = 624;
     private static final String[] TORCH_NAMES = {"Основной", "Фронтальный", "360°"};
     private static final String[] TORCH_ICONS = {"torch", "front", "around"};
@@ -254,9 +256,13 @@ final class Painter {
         return 5 + Math.min(10, (int) ((value - TORCH_SPLIT) / (1 - TORCH_SPLIT) * 11));
     }
 
-    static boolean onTorchSlider(float x, float y) {
-        return x >= TORCH_LEFT && x <= TORCH_LEFT + TORCH_WIDTH
-                && y >= TORCH_TOP && y <= TORCH_TOP + TORCH_HEIGHT;
+    /** Ползунок под пальцем: 0 — основная вспышка, 1 — фронтальная, -1 — никакой. */
+    static int torchSliderAt(float x, float y) {
+        if (y < TORCH_TOP || y > TORCH_TOP + TORCH_HEIGHT) return -1;
+        for (int i = 0; i < 2; i++) {
+            if (x >= TORCH_LEFT[i] && x <= TORCH_LEFT[i] + TORCH_WIDTH) return i;
+        }
+        return -1;
     }
 
     static int torchButtonAt(float x, float y) {
@@ -266,26 +272,21 @@ final class Painter {
         return -1;
     }
 
-    /**
-     * Кнопка фонарика вырастает в большой ползунок, значок взлетает над ним и начинает
-     * светить, кнопки режимов по очереди поднимаются снизу.
-     */
-    private void drawTorch(Canvas canvas) {
-        float e = torchExpand;
-        if (e <= 0) return;
+    private void drawTorchSlider(Canvas canvas, int i, float e, float fromX, float fromY,
+                                 float alpha, float caption) {
         float t = clamp(e);
-        float fromX = x(2), fromY = TOP + 4 * STEP;
-        float level = fade("torchLevel", torchLevel, torchDragged ? 0 : 220);
+        boolean missing = i != 0 && !torchFront;
+        float level = fade("torchLevel" + i, torchLevel[i], torchDragged == i ? 0 : 220);
+        boolean burns = torchLevel[i] >= 0.01f;
+        float middle = TORCH_LEFT[i] + TORCH_WIDTH / 2;
+        if (missing) alpha *= 0.4f;
 
-        canvas.save();
-        placePanel(canvas, 1, e, 100, 760);
-        float alpha = rowAlpha(4);
         float press = 1 + 0.12f * torchPress * (1 - t);
-        float left = lerp(fromX, TORCH_LEFT, e);
+        float left = lerp(fromX, TORCH_LEFT[i], e);
         float top = lerp(fromY, TORCH_TOP, e);
         float width = lerp(CELL, TORCH_WIDTH, e);
         float height = lerp(CELL, TORCH_HEIGHT, e);
-        float radius = lerp(CELL / 2, 44, t);
+        float radius = lerp(CELL / 2, 40, t);
         // свёрнутая кнопка залита целиком, развёрнутый ползунок — по яркости
         float filled = lerp(torch ? 1 : 0, level, t);
 
@@ -301,11 +302,11 @@ final class Painter {
         canvas.clipRect(left, top + height * (1 - filled), left + width, top + height);
         round(canvas, left, top, left + width, top + height, 0, LIGHT);
         canvas.restore();
-        float red = torchDimmable ? clamp(t * 2 - 1) : 0; // красная зона сверху
+        float red = torchDimmable && !missing ? clamp(t * 2 - 1) : 0; // красная зона сверху
         if (red > 0) {
+            float edge = top + height * (1 - TORCH_SPLIT);
             canvas.save();
             canvas.clipPath(mixClip);
-            float edge = top + height * (1 - TORCH_SPLIT);
             canvas.clipRect(left, top, left + width, edge);
             round(canvas, left, top, left + width, edge, 0, fade(RED, 0.3f * red));
             canvas.clipRect(left, top + height * (1 - filled), left + width, edge);
@@ -315,22 +316,22 @@ final class Painter {
         canvas.restore();
         canvas.restore();
 
-        // значок: из середины кнопки наверх, над ползунком
-        float cx = lerp(fromX + CELL / 2, WIDTH / 2, e);
+        // значок: из середины кнопки наверх, над своим ползунком
+        String icon = i == 0 ? "torch" : "front";
+        float cx = lerp(fromX + CELL / 2, middle, e);
         float cy = lerp(fromY + CELL / 2, 158, e);
         begin(canvas, cx - 60, cy - 60, cx + 60, cy + 40, alpha);
-        Icons.draw(canvas, "torch", cx, cy, lerp(30, 48, t),
-                blend(torch ? BLUE : WHITE, WHITE, t));
+        Icons.draw(canvas, icon, cx, cy, lerp(30, 44, t), blend(torch ? BLUE : WHITE, WHITE, t));
         float light = clamp(t * 2 - 1) * clamp(level * 6);
         if (light > 0) { // лучи тем длиннее, чем ярче
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(3.5f);
             paint.setColor(fade(0xFFFFD60A, light));
-            for (int i = -2; i <= 2; i++) {
-                double angle = Math.toRadians(-90 + i * 27);
+            for (int ray = -2; ray <= 2; ray++) {
+                double angle = Math.toRadians(-90 + ray * 27);
                 float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
-                float from = 29, to = from + 4 + 17 * level * (i % 2 == 0 ? 1 : 0.65f);
+                float from = 29, to = from + 4 + 17 * level * (ray % 2 == 0 ? 1 : 0.65f);
                 canvas.drawLine(cx + dx * from, cy + 4 + dy * from, cx + dx * to,
                         cy + 4 + dy * to, paint);
             }
@@ -339,14 +340,35 @@ final class Painter {
         }
         canvas.restore();
 
-        float caption = clamp(t * 2.5f - 1.4f);
         if (caption > 0) {
-            String value = !torch || level < 0.01f ? "Выкл."
+            String value = !burns ? "Выкл."
                     : !torchDimmable ? "Вкл."
-                    : level <= TORCH_SPLIT + 0.001f ? (torchStep(level) + 1) * 20 + "%"
-                    : torchStep(level) == 15 ? "Максимум" : "Усиленная";
-            text(canvas, value, WIDTH / 2, TORCH_TOP + TORCH_HEIGHT + 32 - 6 * caption, 17,
+                    : torchLevel[i] <= TORCH_SPLIT + 0.001f
+                            ? (torchStep(torchLevel[i]) + 1) * 20 + "%"
+                    : torchStep(torchLevel[i]) == 15 ? "Максимум" : "Усиленная";
+            text(canvas, value, middle, TORCH_TOP + TORCH_HEIGHT + 32 - 6 * caption, 17,
                     fade(WHITE, caption), Paint.Align.CENTER, true);
+        }
+    }
+
+    /**
+     * Кнопка фонарика вырастает в два больших ползунка (основная и фронтальная вспышки),
+     * значки взлетают над ними и начинают светить, кнопки режимов поднимаются снизу.
+     */
+    private void drawTorch(Canvas canvas) {
+        float e = torchExpand;
+        if (e <= 0) return;
+        float t = clamp(e);
+        float fromX = x(2), fromY = TOP + 4 * STEP;
+        float caption = clamp(t * 2.5f - 1.4f);
+
+        canvas.save();
+        placePanel(canvas, 1, e, 100, 760);
+        float alpha = rowAlpha(4);
+        // фронтальный выезжает из-под основного, поэтому рисуется первым
+        for (int i = 1; i >= 0; i--) {
+            drawTorchSlider(canvas, i, e, fromX, fromY,
+                    i == 0 ? alpha : alpha * clamp(t * 2 - 0.4f), caption);
         }
 
         for (int i = 0; i < 3; i++) {

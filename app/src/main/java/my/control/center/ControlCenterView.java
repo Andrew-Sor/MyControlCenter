@@ -118,7 +118,7 @@ final class ControlCenterView extends View {
     private final Runnable updateStatus = new Runnable() {
         @Override
         public void run() {
-            if (painter.dragged < 0 && painter.mixDragged < 0 && !painter.torchDragged) refresh(); // под пальцем ничего тяжёлого
+            if (painter.dragged < 0 && painter.mixDragged < 0 && painter.torchDragged < 0) refresh(); // под пальцем ничего тяжёлого
             postDelayed(this, STATUS_MS);
         }
     };
@@ -170,7 +170,9 @@ final class ControlCenterView extends View {
         painter.torchMode = Torch.mode();
         painter.torchFront = Torch.hasFront();
         painter.torchDimmable = Torch.dimmable();
-        if (!painter.torchDragged) painter.torchLevel = Torch.shownLevel();
+        for (int i = 0; i < 2; i++) {
+            if (painter.torchDragged != i) painter.torchLevel[i] = Torch.shownLevel(i);
+        }
     }
 
     @Override
@@ -659,7 +661,7 @@ final class ControlCenterView extends View {
 
     private void releaseMix() {
         painter.mixDragged = -1;
-        painter.torchDragged = false;
+        painter.torchDragged = -1;
     }
 
     // ---- фонарик ----
@@ -671,12 +673,14 @@ final class ControlCenterView extends View {
                     / Painter.TORCH_HEIGHT;
             float value = mixStartValue - path;
             if (painter.torchDimmable) value = sticky(mixStartValue, value);
-            boolean red = painter.torchLevel > Painter.TORCH_SPLIT + 0.001f;
-            painter.torchLevel = Painter.clamp(value);
-            if (painter.torchDimmable && red != painter.torchLevel > Painter.TORCH_SPLIT + 0.001f) {
+            int which = painter.torchDragged;
+            boolean red = painter.torchLevel[which] > Painter.TORCH_SPLIT + 0.001f;
+            value = Painter.clamp(value);
+            painter.torchLevel[which] = value;
+            if (painter.torchDimmable && red != value > Painter.TORCH_SPLIT + 0.001f) {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
-            Torch.setLevel(getContext(), painter.torchLevel);
+            Torch.setLevel(getContext(), which, value);
             invalidate();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             releaseMix();
@@ -782,7 +786,7 @@ final class ControlCenterView extends View {
             dragMix(event);
             return true;
         }
-        if (painter.torchDragged) {
+        if (painter.torchDragged >= 0) {
             dragTorch(event);
             return true;
         }
@@ -795,10 +799,11 @@ final class ControlCenterView extends View {
                 if (expanded && panel == FLASHLIGHT) {
                     float[] at = layout(event.getX(), event.getY());
                     torchButton = Painter.torchButtonAt(at[0], at[1]);
-                    if (Painter.onTorchSlider(at[0], at[1])) {
-                        painter.torchDragged = true;
+                    int slider = Painter.torchSliderAt(at[0], at[1]);
+                    if (slider >= 0 && (slider == Torch.MAIN || Torch.hasFront())) {
+                        painter.torchDragged = slider;
                         mixStartY = at[1];
-                        mixStartValue = painter.torchLevel;
+                        mixStartValue = painter.torchLevel[slider];
                         break;
                     }
                 }

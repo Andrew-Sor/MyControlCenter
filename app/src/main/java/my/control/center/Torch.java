@@ -22,21 +22,27 @@ final class Torch {
 
     static final int MAIN = 0, FRONT = 1, BOTH = 2;
 
+    static final int MAIN = 0, FRONT = 1, BOTH = 2;
+
     static volatile boolean on;
+    static volatile int burning; // какие вспышки горят: бит MAIN и бит FRONT
     static Runnable listener; // открытый центр управления, чтобы перерисоваться
 
-    private static int mode = MAIN;
-    private static float level = -1; // -1: яркость, которую система ставит сама
+    private static int mode = MAIN; // что включит свёрнутая плитка
+    // положения ползунков; -1: яркость, которую система ставит сама
+    private static final float[] level = {-1, -1};
     private static Flash back, front;
     private static boolean watching;
     private static final Set<String> lit = new HashSet<>();
     private static final Handler main = new Handler(Looper.getMainLooper());
-    private static final Runnable brighten = () -> {
-        if (level >= 0) RootLight.set(Painter.torchStep(level));
-    };
+    private static final Runnable[] brighten = {() -> restore(MAIN), () -> restore(FRONT)};
 
     private static final class Flash {
         String id;
+    }
+
+    private static void restore(int which) {
+        if (level[which] >= 0) RootLight.set(which, Painter.torchStep(level[which]));
     }
 
     /** Подписывается один раз: повторная подписка снова прислала бы устаревшее состояние. */
@@ -52,9 +58,10 @@ final class Torch {
                 if (!ours(id)) return;
                 light(id, enabled);
                 // система только что включила вспышку со своей яркостью — возвращаем выбранную
-                if (enabled && back != null && back.id.equals(id)) {
-                    main.removeCallbacks(brighten);
-                    main.postDelayed(brighten, 100);
+                int which = back != null && back.id.equals(id) ? MAIN : FRONT;
+                if (enabled) {
+                    main.removeCallbacks(brighten[which]);
+                    main.postDelayed(brighten[which], 100);
                 }
             }
 
@@ -91,6 +98,15 @@ final class Torch {
         return back != null && back.id.equals(id) || front != null && front.id.equals(id);
     }
 
+    private static Flash flash(int which) {
+        return which == MAIN ? back : front;
+    }
+
+    private static boolean burns(int which) {
+        Flash flash = flash(which);
+        return flash != null && lit.contains(flash.id);
+    }
+
     private static void light(String id, boolean enabled) {
         if (enabled) {
             lit.add(id);
@@ -98,8 +114,14 @@ final class Torch {
             lit.remove(id);
         }
         on = !lit.isEmpty();
+        burning = (burns(MAIN) ? 1 : 0) | (burns(FRONT) ? 2 : 0);
+        if (burning != 0) mode = burning == 3 ? BOTH : burning == 2 ? FRONT : MAIN;
         // красную зону не запоминаем: в следующий раз фонарик не должен сразу жечь на полную
-        if (!on && level > Painter.TORCH_SPLIT) level = Painter.TORCH_SPLIT;
+        for (int which = MAIN; which <= FRONT; which++) {
+            if (!burns(which) && level[which] > Painter.TORCH_SPLIT) {
+                level[which] = Painter.TORCH_SPLIT;
+            }
+        }
         if (listener != null) listener.run();
     }
 
@@ -107,26 +129,29 @@ final class Torch {
         return front != null;
     }
 
-    /** Регулируется только задняя вспышка и только с root. */
+    /** Яркость регулируется только с root. */
     static boolean dimmable() {
-        return RootLight.ready && back != null && mode != FRONT;
+        return RootLight.ready;
     }
 
+    /** Горящий набор вспышек: MAIN, FRONT, BOTH или -1. */
     static int mode() {
-        return mode;
+        return on ? mode : -1;
     }
 
-    /** Положение ползунка: 0 — выключен. */
-    static float shownLevel() {
-        if (!on) return 0;
+    /** Положение ползунка вспышки: 0 — выключена. */
+    static float shownLevel(int which) {
+        if (!burns(which)) return 0;
         if (!dimmable()) return 1;
-        return level < 0 ? Painter.TORCH_SPLIT : level;
+        return level[which] < 0 ? Painter.TORCH_SPLIT : level[which];
     }
 
     static void turn(Context context, boolean enable) throws CameraAccessException {
         CameraManager cameras = context.getSystemService(CameraManager.class);
-        apply(cameras, back, enable && mode != FRONT);
-        apply(cameras, front, enable && mode != MAIN);
+        int which = mode; // light() меняет mode по ходу переключения
+        apply(cameras, back, enable && which != FRONT);
+        apply(cameras, front, enable && which != MAIN);
+        mode = which; // после выключения плитка включит тот же набор
     }
 
     private static void apply(CameraManager cameras, Flash flash, boolean want)
@@ -136,29 +161,29 @@ final class Torch {
         light(flash.id, want);
     }
 
-    /** Ползунок: внизу фонарик выключается. */
-    static void setLevel(Context context, float value) {
+    /** Ползунок одной вспышки: внизу она выключается. */
+    static void setLevel(Context context, int which, float value) {
+        Flash flash = flash(which);
+        if (flash == null) return;
         try {
+            CameraManager cameras = context.getSystemService(CameraManager.class);
             if (value < (dimmable() ? 0.02f : 0.5f)) {
-                turn(context, false);
+                apply(cameras, flash, false);
                 return;
             }
-            if (!dimmable()) {
-                turn(context, true);
-                return;
-            }
-            int before = level < 0 ? -1 : Painter.torchStep(level);
-            level = value;
-            boolean lighted = back != null && lit.contains(back.id);
-            turn(context, true);
-            if (lighted && Painter.torchStep(value) != before) RootLight.set(Painter.torchStep(value));
+            boolean lighted = lit.contains(flash.id);
+            int before = level[which] < 0 ? -1 : Painter.torchStep(level[which]);
+            if (dimmable()) level[which] = value;
+            apply(cameras, flash, true);
+            if (lighted && dimmable() && Painter.torchStep(value) != before) restore(which);
         } catch (Exception e) {
             XposedBridge.log(e); // камера занята
         }
     }
-    /** Кнопка режима: другой режим включается, повторное нажатие выключает и включает. */
+
+    /** Кнопка режима: включает ровно этот набор вспышек, повторное нажатие гасит. */
     static void choose(Context context, int which) {
-        boolean enable = which != mode || !on;
+        boolean enable = !on || which != mode;
         mode = which;
         try {
             turn(context, enable);

@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Яркость задней вспышки через root: Android на этом телефоне умеет только включать и
+ * Яркость вспышек через root: Android на этом телефоне умеет только включать и
  * выключать фонарик. Служебный файл драйвера принимает номер ступени (0..15), но новый ток
  * применяется только в момент включения, поэтому следом идёт повторная команда «включить».
  * Всё выполняется по очереди в отдельном потоке через одну оболочку su.
@@ -28,7 +28,7 @@ final class RootLight {
     private static OutputStream commands;
     private static BufferedReader answers;
     private static boolean starting;
-    private static int wanted = -1; // ступень, которую осталось записать
+    private static final int[] wanted = {-1, -1}; // ступени, которые осталось записать
     private static boolean pending;
 
     /** Просит root (в первый раз Magisk покажет запрос) и проверяет, есть ли нужный файл. */
@@ -54,11 +54,11 @@ final class RootLight {
         }).start();
     }
 
-    /** Выставляет ступень горящему фонарику. Промежуточные значения при движении пропускаются. */
-    static void set(int step) {
+    /** Выставляет ступень горящей вспышке. Промежуточные значения при движении пропускаются. */
+    static void set(int flash, int step) {
         synchronized (LOCK) {
             if (!ready) return;
-            wanted = step;
+            wanted[flash] = step;
             if (pending) return;
             pending = true;
         }
@@ -67,25 +67,35 @@ final class RootLight {
 
     private static void write() {
         while (true) {
-            int step;
+            int flash, step;
             synchronized (LOCK) {
-                step = wanted;
-                wanted = -1;
+                flash = wanted[0] >= 0 ? 0 : 1;
+                step = wanted[flash];
+                wanted[flash] = -1;
                 if (step < 0) {
                     pending = false;
                     return;
                 }
             }
-            if (!Torch.on) continue; // пока ждали, фонарик выключили
+            if (!burns(flash)) continue; // пока ждали, вспышку выключили
+            // старший бит числа выбирает вспышку, младший разряд — команду
+            int chosen = flash << 15;
             try {
-                run(String.format("echo %02x06 > %s; echo 0002 > %s; echo OK", step, NODE, NODE));
+                run(String.format("echo %04x > %s; echo %04x > %s; echo OK",
+                        chosen | step << 8 | 6, NODE, chosen | 2, NODE));
                 // выключили во время записи — не оставляем диод гореть
-                if (!Torch.on) run("echo 0003 > " + NODE + "; echo OK");
+                if (!burns(flash)) {
+                    run(String.format("echo %04x > %s; echo OK", chosen | 3, NODE));
+                }
             } catch (Exception e) {
                 XposedBridge.log(e);
                 ready = false; // оболочка умерла, в следующий раз запустим заново
             }
         }
+    }
+
+    private static boolean burns(int flash) {
+        return (Torch.burning & 1 << flash) != 0;
     }
 
     private static String run(String command) throws Exception {
