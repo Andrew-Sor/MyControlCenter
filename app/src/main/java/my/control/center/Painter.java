@@ -245,6 +245,15 @@ final class Painter {
     private static final String[] TORCH_NAMES = {"Основной", "Фронтальный", "360°"};
     private static final String[] TORCH_ICONS = {"torch", "front", "around"};
 
+    /** Где на ползунке яркости кончается обычная часть и начинается красная зона. */
+    static final float TORCH_SPLIT = 0.7f;
+
+    /** Ступень драйвера (0..15) для положения ползунка: 4 — штатная, выше — красная зона. */
+    static int torchStep(float value) {
+        if (value <= TORCH_SPLIT + 0.001f) return Math.min(4, (int) (value / TORCH_SPLIT * 5));
+        return 5 + Math.min(10, (int) ((value - TORCH_SPLIT) / (1 - TORCH_SPLIT) * 11));
+    }
+
     static boolean onTorchSlider(float x, float y) {
         return x >= TORCH_LEFT && x <= TORCH_LEFT + TORCH_WIDTH
                 && y >= TORCH_TOP && y <= TORCH_TOP + TORCH_HEIGHT;
@@ -292,6 +301,17 @@ final class Painter {
         canvas.clipRect(left, top + height * (1 - filled), left + width, top + height);
         round(canvas, left, top, left + width, top + height, 0, LIGHT);
         canvas.restore();
+        float red = torchDimmable ? clamp(t * 2 - 1) : 0; // красная зона сверху
+        if (red > 0) {
+            canvas.save();
+            canvas.clipPath(mixClip);
+            float edge = top + height * (1 - TORCH_SPLIT);
+            canvas.clipRect(left, top, left + width, edge);
+            round(canvas, left, top, left + width, edge, 0, fade(RED, 0.3f * red));
+            canvas.clipRect(left, top + height * (1 - filled), left + width, edge);
+            round(canvas, left, top, left + width, edge, 0, fade(RED, red));
+            canvas.restore();
+        }
         canvas.restore();
         canvas.restore();
 
@@ -322,7 +342,9 @@ final class Painter {
         float caption = clamp(t * 2.5f - 1.4f);
         if (caption > 0) {
             String value = !torch || level < 0.01f ? "Выкл."
-                    : torchDimmable ? Math.round(level * 100) + "%" : "Вкл.";
+                    : !torchDimmable ? "Вкл."
+                    : level <= TORCH_SPLIT + 0.001f ? (torchStep(level) + 1) * 20 + "%"
+                    : torchStep(level) == 15 ? "Максимум" : "Усиленная";
             text(canvas, value, WIDTH / 2, TORCH_TOP + TORCH_HEIGHT + 32 - 6 * caption, 17,
                     fade(WHITE, caption), Paint.Align.CENTER, true);
         }

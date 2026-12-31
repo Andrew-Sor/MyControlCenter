@@ -562,7 +562,12 @@ final class ControlCenterView extends View {
     }
 
     private void holdTorch() {
-        hold(() -> openPanel(FLASHLIGHT));
+        hold(() -> {
+            openPanel(FLASHLIGHT);
+            RootLight.prepare(() -> { // яркость есть только с root
+                if (Torch.listener != null) Torch.listener.run();
+            });
+        });
         pressAnimator = run(pressAnimator, painter.torchPress, 1,
                 ViewConfiguration.getLongPressTimeout(), new AccelerateInterpolator(),
                 value -> painter.torchPress = value);
@@ -664,7 +669,13 @@ final class ControlCenterView extends View {
         if (action == MotionEvent.ACTION_MOVE) {
             float path = (layout(event.getX(), event.getY())[1] - mixStartY)
                     / Painter.TORCH_HEIGHT;
-            painter.torchLevel = Painter.clamp(mixStartValue - path);
+            float value = mixStartValue - path;
+            if (painter.torchDimmable) value = sticky(mixStartValue, value);
+            boolean red = painter.torchLevel > Painter.TORCH_SPLIT + 0.001f;
+            painter.torchLevel = Painter.clamp(value);
+            if (painter.torchDimmable && red != painter.torchLevel > Painter.TORCH_SPLIT + 0.001f) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
             Torch.setLevel(getContext(), painter.torchLevel);
             invalidate();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -672,6 +683,15 @@ final class ControlCenterView extends View {
             readTorch();
             invalidate();
         }
+    }
+
+    /** На границе красной зоны ползунок задерживается: палец надо довести чуть дальше. */
+    private static float sticky(float start, float value) {
+        float hold = 0.13f, split = Painter.TORCH_SPLIT;
+        if (start <= split + 0.001f) {
+            return value <= split ? value : Math.max(split, value - hold);
+        }
+        return value >= split ? value : Math.min(split, value + hold);
     }
 
     private void tapTorch(float x, float y) {

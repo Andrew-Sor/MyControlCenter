@@ -7,9 +7,7 @@ import android.hardware.camera2.CameraManager;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 
 import de.robv.android.xposed.XposedBridge;
@@ -24,7 +22,7 @@ final class Torch {
 
     static final int MAIN = 0, FRONT = 1, BOTH = 2;
 
-    static boolean on;
+    static volatile boolean on;
     static Runnable listener; // открытый центр управления, чтобы перерисоваться
 
     private static int mode = MAIN;
@@ -32,11 +30,13 @@ final class Torch {
     private static Flash back, front;
     private static boolean watching;
     private static final Set<String> lit = new HashSet<>();
-    private static final Map<String, Integer> sent = new HashMap<>();
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static final Runnable brighten = () -> {
+        if (level >= 0) RootLight.set(Painter.torchStep(level));
+    };
 
     private static final class Flash {
         String id;
-        int max = 1, usual = 1; // ступени яркости; 1 — регулировки нет
     }
 
     /** Подписывается один раз: повторная подписка снова прислала бы устаревшее состояние. */
@@ -49,7 +49,13 @@ final class Torch {
         cameras.registerTorchCallback(new CameraManager.TorchCallback() {
             @Override
             public void onTorchModeChanged(String id, boolean enabled) {
-                if (ours(id)) light(id, enabled);
+                if (!ours(id)) return;
+                light(id, enabled);
+                // система только что включила вспышку со своей яркостью — возвращаем выбранную
+                if (enabled && back != null && back.id.equals(id)) {
+                    main.removeCallbacks(brighten);
+                    main.postDelayed(brighten, 100);
+                }
             }
 
             @Override
@@ -69,11 +75,6 @@ final class Torch {
                 }
                 Flash flash = new Flash();
                 flash.id = id;
-                Integer max = info.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-                Integer usual =
-                        info.get(CameraCharacteristics.FLASH_INFO_STRENGTH_DEFAULT_LEVEL);
-                if (max != null) flash.max = max;
-                if (usual != null) flash.usual = usual;
                 Integer facing = info.get(CameraCharacteristics.LENS_FACING);
                 if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
                     if (front == null) front = flash;
@@ -95,9 +96,10 @@ final class Torch {
             lit.add(id);
         } else {
             lit.remove(id);
-            sent.remove(id);
         }
         on = !lit.isEmpty();
+        // красную зону не запоминаем: в следующий раз фонарик не должен сразу жечь на полную
+        if (!on && level > Painter.TORCH_SPLIT) level = Painter.TORCH_SPLIT;
         if (listener != null) listener.run();
     }
 
@@ -105,14 +107,9 @@ final class Torch {
         return front != null;
     }
 
-    /** Вспышка, по которой судим о яркости в выбранном режиме. */
-    private static Flash main() {
-        return mode == FRONT || back == null ? front : back;
-    }
-
+    /** Регулируется только задняя вспышка и только с root. */
     static boolean dimmable() {
-        Flash flash = main();
-        return flash != null && flash.max > 1;
+        return RootLight.ready && back != null && mode != FRONT;
     }
 
     static int mode() {
@@ -121,10 +118,9 @@ final class Torch {
 
     /** Положение ползунка: 0 — выключен. */
     static float shownLevel() {
-        Flash flash = main();
-        if (!on || flash == null) return 0;
-        if (flash.max <= 1) return 1;
-        return level < 0 ? flash.usual / (float) flash.max : level;
+        if (!on) return 0;
+        if (!dimmable()) return 1;
+        return level < 0 ? Painter.TORCH_SPLIT : level;
     }
 
     static void turn(Context context, boolean enable) throws CameraAccessException {
@@ -135,26 +131,9 @@ final class Torch {
 
     private static void apply(CameraManager cameras, Flash flash, boolean want)
             throws CameraAccessException {
-        if (flash == null) return;
-        if (!want) {
-            if (lit.contains(flash.id)) {
-                cameras.setTorchMode(flash.id, false);
-                light(flash.id, false);
-            }
-            return;
-        }
-        if (flash.max > 1) {
-            int step = level < 0 ? flash.usual
-                    : Math.max(1, Math.min(flash.max, Math.round(level * flash.max)));
-            if (lit.contains(flash.id) && Integer.valueOf(step).equals(sent.get(flash.id))) {
-                return; // та же ступень
-            }
-            cameras.turnOnTorchWithStrengthLevel(flash.id, step);
-            sent.put(flash.id, step);
-        } else if (!lit.contains(flash.id)) {
-            cameras.setTorchMode(flash.id, true);
-        }
-        light(flash.id, true);
+        if (flash == null || want == lit.contains(flash.id)) return;
+        cameras.setTorchMode(flash.id, want);
+        light(flash.id, want);
     }
 
     /** Ползунок: внизу фонарик выключается. */
@@ -164,13 +143,19 @@ final class Torch {
                 turn(context, false);
                 return;
             }
-            if (dimmable()) level = value;
+            if (!dimmable()) {
+                turn(context, true);
+                return;
+            }
+            int before = level < 0 ? -1 : Painter.torchStep(level);
+            level = value;
+            boolean lighted = back != null && lit.contains(back.id);
             turn(context, true);
+            if (lighted && Painter.torchStep(value) != before) RootLight.set(Painter.torchStep(value));
         } catch (Exception e) {
             XposedBridge.log(e); // камера занята
         }
     }
-
     /** Кнопка режима: другой режим включается, повторное нажатие выключает и включает. */
     static void choose(Context context, int which) {
         boolean enable = which != mode || !on;
