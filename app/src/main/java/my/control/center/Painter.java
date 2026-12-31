@@ -348,7 +348,7 @@ final class Painter {
             canvas.save();
             canvas.scale(size, size, cx, cy);
             // выключенная — просто кружок, лучи проявляются с 3%
-            float rays = fade("frontRays", torchLevel[i] >= 0.03f ? 1 : 0, 250);
+            float rays = fade("frontRays", torchLevel[i] >= 0.02f ? 1 : 0, 250);
             drawSun(canvas, cx, cy, level, WHITE, rays);
             canvas.restore();
         }
