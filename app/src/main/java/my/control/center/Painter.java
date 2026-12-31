@@ -347,7 +347,9 @@ final class Painter {
             float size = lerp(1.2f, 1.9f, t);
             canvas.save();
             canvas.scale(size, size, cx, cy);
-            drawSun(canvas, cx, cy, level, WHITE);
+            // выключенная — просто кружок, лучи проявляются с 3%
+            float rays = fade("frontRays", torchLevel[i] >= 0.03f ? 1 : 0, 250);
+            drawSun(canvas, cx, cy, level, WHITE, rays);
             canvas.restore();
         }
         canvas.restore();
@@ -1373,16 +1375,18 @@ final class Painter {
         round(canvas, left, top, left + CELL, top + height, 24, LIGHT);
         canvas.restore();
         float cx = left + CELL / 2, cy = top + height - 34;
-        if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value, 0xFFFFC400);
+        if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value, 0xFFFFC400, 1);
         else drawSpeaker(canvas, cx, cy, value);
         end(canvas);
         canvas.restore();
     }
 
     /** Солнце растёт вместе с яркостью: и диск, и лучи. */
-    private void drawSun(Canvas canvas, float cx, float cy, float value, int color) {
+    private void drawSun(Canvas canvas, float cx, float cy, float value, int color, float rays) {
         paint.setColor(color);
         canvas.drawCircle(cx, cy, 4 + 2.5f * value, paint);
+        if (rays <= 0) return;
+        paint.setColor(fade(color, rays));
         float from = 8 + 2 * value;
         float to = from + 0.5f + 3.5f * value;
         paint.setStyle(Paint.Style.STROKE);
