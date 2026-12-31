@@ -321,26 +321,34 @@ final class Painter {
         canvas.restore();
 
         // значок: из середины кнопки наверх, над своим ползунком
-        String icon = i == 0 ? "torch" : "front";
         float cx = lerp(fromX + CELL / 2, middle, e);
         float cy = lerp(fromY + CELL / 2, 158, e);
         begin(canvas, cx - 60, cy - 60, cx + 60, cy + 40, alpha);
-        Icons.draw(canvas, icon, cx, cy, lerp(30, 44, t), blend(torch ? BLUE : WHITE, WHITE, t));
-        float light = clamp(t * 2 - 1) * clamp(level * 6);
-        if (light > 0) { // лучи тем длиннее, чем ярче
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(3.5f);
-            paint.setColor(fade(0xFFFFD60A, light));
-            for (int ray = -2; ray <= 2; ray++) {
-                double angle = Math.toRadians(-90 + ray * 27);
-                float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
-                float from = 29, to = from + 4 + 17 * level * (ray % 2 == 0 ? 1 : 0.65f);
-                canvas.drawLine(cx + dx * from, cy + 4 + dy * from, cx + dx * to,
-                        cy + 4 + dy * to, paint);
+        if (i == 0) {
+            Icons.draw(canvas, "torch", cx, cy, lerp(30, 44, t),
+                    blend(torch ? BLUE : WHITE, WHITE, t));
+            float light = clamp(t * 2 - 1) * clamp(level * 6);
+            if (light > 0) { // три луча, тем длиннее, чем ярче
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeWidth(3.5f);
+                paint.setColor(fade(WHITE, light));
+                for (int ray = -1; ray <= 1; ray++) {
+                    double angle = Math.toRadians(-90 + ray * 22);
+                    float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
+                    float from = 35, to = from + 3 + 13 * level * (ray == 0 ? 1 : 0.75f);
+                    canvas.drawLine(cx + dx * from, cy + 4 + dy * from, cx + dx * to,
+                            cy + 4 + dy * to, paint);
+                }
+                paint.setStrokeCap(Paint.Cap.BUTT);
+                paint.setStyle(Paint.Style.FILL);
             }
-            paint.setStrokeCap(Paint.Cap.BUTT);
-            paint.setStyle(Paint.Style.FILL);
+        } else { // то же солнце, что у яркости экрана, только крупнее и белое
+            float size = lerp(1.2f, 1.9f, t);
+            canvas.save();
+            canvas.scale(size, size, cx, cy);
+            drawSun(canvas, cx, cy, level, WHITE);
+            canvas.restore();
         }
         canvas.restore();
 
@@ -1365,15 +1373,15 @@ final class Painter {
         round(canvas, left, top, left + CELL, top + height, 24, LIGHT);
         canvas.restore();
         float cx = left + CELL / 2, cy = top + height - 34;
-        if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value);
+        if (which == BRIGHTNESS) drawSun(canvas, cx, cy, value, 0xFFFFC400);
         else drawSpeaker(canvas, cx, cy, value);
         end(canvas);
         canvas.restore();
     }
 
     /** Солнце растёт вместе с яркостью: и диск, и лучи. */
-    private void drawSun(Canvas canvas, float cx, float cy, float value) {
-        paint.setColor(0xFFFFC400);
+    private void drawSun(Canvas canvas, float cx, float cy, float value, int color) {
+        paint.setColor(color);
         canvas.drawCircle(cx, cy, 4 + 2.5f * value, paint);
         float from = 8 + 2 * value;
         float to = from + 0.5f + 3.5f * value;
