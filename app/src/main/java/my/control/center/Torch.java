@@ -22,8 +22,6 @@ final class Torch {
 
     static final int MAIN = 0, FRONT = 1, BOTH = 2;
 
-    static final int MAIN = 0, FRONT = 1, BOTH = 2;
-
     static volatile boolean on;
     static volatile int burning; // какие вспышки горят: бит MAIN и бит FRONT
     static Runnable listener; // открытый центр управления, чтобы перерисоваться
