@@ -32,6 +32,9 @@ final class Torch {
     private static Flash back, front;
     private static boolean watching;
     private static final Set<String> lit = new HashSet<>();
+    // вспышки, которые мы зажгли сами через root: Android о них не знает
+    private static final Set<String> own = new HashSet<>();
+    private static CameraManager service;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Runnable[] brighten = {() -> restore(MAIN), () -> restore(FRONT)};
 
@@ -40,7 +43,17 @@ final class Torch {
     }
 
     private static void restore(int which) {
-        if (level[which] >= 0) RootLight.set(which, Painter.torchStep(level[which]));
+        if (level[which] >= 0) RootLight.set(which, step(which));
+    }
+
+    /** Ступень драйвера для вспышки; пока яркость не выбирали — примерно штатная. */
+    private static int step(int which) {
+        float value = level[which] >= 0 ? level[which] : usual(which);
+        return Painter.torchStep(which, value);
+    }
+
+    private static float usual(int which) {
+        return which == MAIN ? Painter.TORCH_SPLIT : 1;
     }
 
     /** Подписывается один раз: повторная подписка снова прислала бы устаревшее состояние. */
@@ -49,11 +62,15 @@ final class Torch {
         watching = true;
         CameraManager cameras =
                 context.getApplicationContext().getSystemService(CameraManager.class);
+        service = cameras;
         find(cameras);
         cameras.registerTorchCallback(new CameraManager.TorchCallback() {
             @Override
             public void onTorchModeChanged(String id, boolean enabled) {
                 if (!ours(id)) return;
+                // о своих вспышках система не знает и «выключено» сообщает и про горящие
+                if (!enabled && own.contains(id)) return;
+                own.remove(id);
                 light(id, enabled);
                 // система только что включила вспышку со своей яркостью — возвращаем выбранную
                 int which = back != null && back.id.equals(id) ? MAIN : FRONT;
@@ -66,7 +83,11 @@ final class Torch {
             @Override
             public void onTorchModeUnavailable(String id) {
                 // камеру заняло приложение, фонарик при этом гаснет
-                if (ours(id)) light(id, false);
+                if (!ours(id)) return;
+                if (own.remove(id)) {
+                    RootLight.off(back != null && back.id.equals(id) ? MAIN : FRONT);
+                }
+                light(id, false);
             }
         }, new Handler(Looper.getMainLooper()));
     }
@@ -116,7 +137,7 @@ final class Torch {
         if (burning != 0) mode = burning == 3 ? BOTH : burning == 2 ? FRONT : MAIN;
         // красную зону не запоминаем: в следующий раз фонарик не должен сразу жечь на полную
         for (int which = MAIN; which <= FRONT; which++) {
-            if (!burns(which) && level[which] > Painter.TORCH_SPLIT) {
+            if (which == MAIN && !burns(which) && level[which] > Painter.TORCH_SPLIT) {
                 level[which] = Painter.TORCH_SPLIT;
             }
         }
@@ -141,7 +162,7 @@ final class Torch {
     static float shownLevel(int which) {
         if (!burns(which)) return 0;
         if (!dimmable()) return 1;
-        return level[which] < 0 ? Painter.TORCH_SPLIT : level[which];
+        return level[which] < 0 ? usual(which) : level[which];
     }
 
     static void turn(Context context, boolean enable) throws CameraAccessException {
@@ -155,6 +176,22 @@ final class Torch {
     private static void apply(CameraManager cameras, Flash flash, boolean want)
             throws CameraAccessException {
         if (flash == null || want == lit.contains(flash.id)) return;
+        int which = flash == back ? MAIN : FRONT;
+        if (want && RootLight.ready) {
+            // Android зажёг бы на своей яркости, и была бы вспышка до перенастройки
+            own.add(flash.id);
+            light(flash.id, true);
+            RootLight.set(which, step(which));
+            return;
+        }
+        if (!want && own.remove(flash.id)) {
+            light(flash.id, false);
+            if (RootLight.ready) {
+                RootLight.off(which);
+                return;
+            }
+            service.setTorchMode(flash.id, true); // root пропал: гасим через систему
+        }
         cameras.setTorchMode(flash.id, want);
         light(flash.id, want);
     }
@@ -170,10 +207,10 @@ final class Torch {
                 return;
             }
             boolean lighted = lit.contains(flash.id);
-            int before = level[which] < 0 ? -1 : Painter.torchStep(level[which]);
+            int before = level[which] < 0 ? -1 : step(which);
             if (dimmable()) level[which] = value;
             apply(cameras, flash, true);
-            if (lighted && dimmable() && Painter.torchStep(value) != before) restore(which);
+            if (lighted && dimmable() && step(which) != before) restore(which);
         } catch (Exception e) {
             XposedBridge.log(e); // камера занята
         }

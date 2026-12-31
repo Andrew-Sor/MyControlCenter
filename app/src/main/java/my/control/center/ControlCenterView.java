@@ -672,12 +672,13 @@ final class ControlCenterView extends View {
             float path = (layout(event.getX(), event.getY())[1] - mixStartY)
                     / Painter.TORCH_HEIGHT;
             float value = mixStartValue - path;
-            if (painter.torchDimmable) value = sticky(mixStartValue, value);
             int which = painter.torchDragged;
+            boolean zones = painter.torchDimmable && which == Torch.MAIN; // есть красная зона
+            if (zones) value = sticky(mixStartValue, value);
             boolean red = painter.torchLevel[which] > Painter.TORCH_SPLIT + 0.001f;
             value = Painter.clamp(value);
             painter.torchLevel[which] = value;
-            if (painter.torchDimmable && red != value > Painter.TORCH_SPLIT + 0.001f) {
+            if (zones && red != value > Painter.TORCH_SPLIT + 0.001f) {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
             Torch.setLevel(getContext(), which, value);
